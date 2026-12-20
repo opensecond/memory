@@ -1,0 +1,266 @@
+//! Ready-to-paste MCP configuration generators for supported coding agent clients.
+
+use clap::ValueEnum;
+use serde_json::{Value, json};
+
+/// Supported MCP client targets for `opensecond-memory setup <client>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SetupClient {
+    /// T3 Code (`~/.t3/userdata/settings.json`).
+    T3code,
+    /// Claude Code (`.mcp.json` or `~/.claude.json`).
+    Claude,
+    /// Cursor (`.cursor/mcp.json` or `~/.cursor/mcp.json`).
+    Cursor,
+    /// Antigravity (`~/.gemini/antigravity/mcp_config.json`).
+    Agy,
+    /// Zed (`~/.config/zed/settings.json`).
+    Zed,
+    /// Codex (`~/.codex/config.toml`).
+    Codex,
+}
+
+/// Options customizing generated MCP configuration snippets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupOptions {
+    /// Binary path or command name (defaults to `"opensecond-memory"`).
+    pub binary: String,
+    /// Optional explicit SQLite database path (`--db`).
+    pub db: Option<String>,
+    /// Optional allowlisted Spaces (`--space`).
+    pub spaces: Vec<String>,
+    /// Whether to enforce `--readonly`.
+    pub readonly: bool,
+    /// Optional local HTTP embedding endpoint (`--embed-url`).
+    pub embed_url: Option<String>,
+    /// Optional Streamable HTTP server URL (generates HTTP transport snippet instead of stdio).
+    pub http_url: Option<String>,
+}
+
+/// Rendered configuration snippet and human-readable target-file hint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupOutput {
+    /// Valid JSON or TOML snippet suitable for stdout piping.
+    pub snippet: String,
+    /// Concise hint printed to stderr pointing at the target configuration file.
+    pub hint: String,
+}
+
+/// Builds the stdio `mcp` argument list honoring policy and storage flags.
+pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
+    let mut args = vec!["mcp".to_owned()];
+    if let Some(db) = opts.db.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--db".to_owned());
+        args.push(db.trim().to_owned());
+    }
+    for sp in &opts.spaces {
+        let trimmed = sp.trim();
+        if !trimmed.is_empty() {
+            args.push("--space".to_owned());
+            args.push(trimmed.to_owned());
+        }
+    }
+    if opts.readonly {
+        args.push("--readonly".to_owned());
+    }
+    if let Some(url) = opts.embed_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--embed-url".to_owned());
+        args.push(url.trim().to_owned());
+    }
+    args
+}
+
+/// Generates a ready-to-paste MCP configuration snippet for `client`.
+#[allow(clippy::too_many_lines)]
+pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
+    let args = build_mcp_args(opts);
+    let binary = if opts.binary.trim().is_empty() {
+        "opensecond-memory"
+    } else {
+        opts.binary.trim()
+    };
+    let http_url = opts
+        .http_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match client {
+        SetupClient::T3code => {
+            let entry = http_url.map_or_else(
+                || json!({ "command": binary, "args": args }),
+                |url| {
+                    json!({
+                        "url": url,
+                        "headers": {
+                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
+                        }
+                    })
+                },
+            );
+            let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
+            SetupOutput {
+                snippet: pretty_json(&doc),
+                hint: "Paste into ~/.t3/userdata/settings.json under \"mcpServers\".".to_owned(),
+            }
+        }
+        SetupClient::Claude => {
+            let entry = http_url.map_or_else(
+                || json!({ "type": "stdio", "command": binary, "args": args }),
+                |url| {
+                    json!({
+                        "type": "http",
+                        "url": url,
+                        "headers": {
+                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
+                        }
+                    })
+                },
+            );
+            let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
+            let cli_hint = if let Some(url) = http_url {
+                format!("Or run: claude mcp add --transport http opensecond-memory {url}")
+            } else {
+                format!(
+                    "Or run: claude mcp add opensecond-memory -- {} {}",
+                    binary,
+                    args.join(" ")
+                )
+            };
+            SetupOutput {
+                snippet: pretty_json(&doc),
+                hint: format!("Paste into .mcp.json or ~/.claude.json. {cli_hint}"),
+            }
+        }
+        SetupClient::Cursor => {
+            let entry = http_url.map_or_else(
+                || json!({ "command": binary, "args": args }),
+                |url| {
+                    json!({
+                        "url": url,
+                        "headers": {
+                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
+                        }
+                    })
+                },
+            );
+            let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
+            SetupOutput {
+                snippet: pretty_json(&doc),
+                hint: "Paste into .cursor/mcp.json or ~/.cursor/mcp.json.".to_owned(),
+            }
+        }
+        SetupClient::Agy => {
+            let entry = http_url.map_or_else(
+                || json!({ "command": binary, "args": args }),
+                |url| {
+                    json!({
+                        "serverUrl": url,
+                        "headers": {
+                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
+                        }
+                    })
+                },
+            );
+            let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
+            SetupOutput {
+                snippet: pretty_json(&doc),
+                hint: "Paste into ~/.gemini/antigravity/mcp_config.json.".to_owned(),
+            }
+        }
+        SetupClient::Zed => {
+            let entry = http_url.map_or_else(
+                || {
+                    json!({
+                        "command": {
+                            "path": binary,
+                            "args": args
+                        }
+                    })
+                },
+                |url| {
+                    json!({
+                        "url": url,
+                        "headers": {
+                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
+                        }
+                    })
+                },
+            );
+            let doc = json!({ "context_servers": { "opensecond-memory": entry } });
+            SetupOutput {
+                snippet: pretty_json(&doc),
+                hint: "Paste into ~/.config/zed/settings.json under \"context_servers\"."
+                    .to_owned(),
+            }
+        }
+        SetupClient::Codex => {
+            let snippet = http_url.map_or_else(
+                || {
+                    let quoted_args: Vec<String> =
+                        args.iter().map(|a| format!("\"{}\"", escape_toml(a))).collect();
+                    format!(
+                        "[mcp_servers.opensecond_memory]\ncommand = \"{}\"\nargs = [{}]\n",
+                        escape_toml(binary),
+                        quoted_args.join(", ")
+                    )
+                },
+                |url| {
+                    format!(
+                        "[mcp_servers.opensecond_memory]\nurl = \"{}\"\nbearer_token_env_var = \"OPENSECOND_MEMORY_TOKEN\"\n",
+                        escape_toml(url)
+                    )
+                },
+            );
+            SetupOutput {
+                snippet,
+                hint: "Paste into ~/.codex/config.toml.".to_owned(),
+            }
+        }
+    }
+}
+
+fn pretty_json(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn escape_toml(input: &str) -> String {
+    input.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_snippets_include_space_and_readonly() {
+        let opts = SetupOptions {
+            binary: "opensecond-memory".to_owned(),
+            db: None,
+            spaces: vec!["personal".to_owned(), "repo:demo".to_owned()],
+            readonly: true,
+            embed_url: None,
+            http_url: None,
+        };
+        for client in [
+            SetupClient::T3code,
+            SetupClient::Claude,
+            SetupClient::Cursor,
+            SetupClient::Agy,
+            SetupClient::Zed,
+        ] {
+            let out = render_setup(client, &opts);
+            let parsed: Value = serde_json::from_str(&out.snippet).unwrap();
+            assert!(parsed.is_object());
+            assert!(out.snippet.contains("--space"));
+            assert!(out.snippet.contains("personal"));
+            assert!(out.snippet.contains("repo:demo"));
+            assert!(out.snippet.contains("--readonly"));
+        }
+
+        let codex = render_setup(SetupClient::Codex, &opts);
+        assert!(codex.snippet.contains("[mcp_servers.opensecond_memory]"));
+        assert!(codex.snippet.contains("--readonly"));
+        assert!(codex.snippet.contains("repo:demo"));
+    }
+}

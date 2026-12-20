@@ -1,0 +1,287 @@
+# opensecond-memory
+
+[![CI](https://github.com/opensecond/memory/actions/workflows/ci.yml/badge.svg)](https://github.com/opensecond/memory/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+Standalone local-first AI agent memory and MCP server (stdio + Streamable HTTP) and CLI, built directly on top of [`opensecond/cognition`](https://github.com/opensecond/cognition) and local SQLite (WAL + FTS5).
+
+Drop it into **T3 Code**, **Claude Code**, **Cursor**, **Antigravity**, **Zed**, or **Codex** in 30 seconds — no external database, cloud account, or full OpenSecond server required.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Clients["Clients<br/>T3 Code, Claude Code, Cursor,<br/>Antigravity, Zed, Codex"]
+    MCP["Dual MCP Transports<br/>stdio (mcp) · HTTP (serve /mcp, /health)"]
+    Policy["AccessPolicy<br/>opensecond-scope<br/>Space allowlist & readonly"]
+    Ground["opensecond-ground<br/>entity & predicate grounding"]
+    Rev["opensecond-revision<br/>AGM belief revision & conflicts"]
+    Mnem["opensecond-mnemonic<br/>ConceptGraph & FSRS-5 DSR"]
+    DB[("SQLite WAL + FTS5<br/>~/.opensecond-memory/memory.db")]
+    Embed["Optional Local Embeddings<br/>--embed-url (OpenAI / Ollama)"]
+
+    Clients --> MCP --> Policy
+    Policy --> Ground
+    Policy --> Rev
+    Policy --> Mnem
+    Ground --> DB
+    Rev --> DB
+    Mnem --> DB
+    Embed -. optional fusion .-> DB
+```
+
+```text
+Clients (T3 Code / Claude Code / Cursor / Antigravity / Zed / Codex)
+        │
+        ▼  JSON-RPC 2.0 (stdio `mcp` or Streamable HTTP `serve /mcp`)
+AccessPolicy (opensecond-scope: strict Space isolation + --readonly gate)
+        │
+        ├── opensecond-ground   (entity/predicate grounding & provenance)
+        ├── opensecond-revision (AGM belief revision, entrenchment, conflicts)
+        ├── opensecond-mnemonic (ConceptGraph spreading activation & FSRS-5)
+        └── Lessons / Corrections (trial -> standing -> dropped rules)
+        │
+        ▼
+Local SQLite (WAL + FTS5 BM25)  <--- optional --->  Local HTTP Embedder
+~/.opensecond-memory/memory.db                      (--embed-url)
+```
+
+All core grounding, belief-revision, concept-graph, FSRS-5, and Scope-isolation algorithms come directly from [`opensecond/cognition`](https://github.com/opensecond/cognition) — zero duplicated math.
+
+---
+
+## Why This vs Flat Markdown Memory?
+
+| Capability | Flat Markdown (`MEMORY.md`) | `opensecond-memory` |
+| --- | --- | --- |
+| Outdated facts & contradictions | Accumulates stale lines; LLM guesses | AGM belief revision auto-supersedes stale facts and tracks open conflicts |
+| Source provenance & authority | None or ad-hoc comments | Structured source/evidence + entrenchment (`owner > owner_confirmed > assistant > external`) |
+| Multi-project / client isolation | Single file leaks context | Strict Space isolation enforced at server boundary (`--space`) |
+| Associative recall | Substring / grep | Hybrid FTS5 BM25 + concept-graph spreading activation + optional local embeddings |
+| Memory decay & reinforcement | Never forgets or prioritizes | FSRS-5 DSR retrievability decay, automatic recall reinforcement, manual boost/review |
+| Corrections & standing rules | Mixed into prose | First-class lessons lifecycle (`trial` -> `standing` -> `dropped`) |
+| Read-only agent access | File permission hacks | Built-in `--readonly` enforcement across MCP tools, resources, and recall |
+| Client integration | Copy-paste prompts | Native stdio + Streamable HTTP MCP server & `setup <client>` generators |
+
+---
+
+## 30-Second Quickstart
+
+### 1. Install
+
+```bash
+cargo install --git https://github.com/opensecond/memory
+```
+
+Or build from a local checkout:
+
+```bash
+git clone https://github.com/opensecond/memory
+cd memory
+cargo build --release --locked
+install -m 755 target/release/opensecond-memory ~/.local/bin/opensecond-memory
+```
+
+### 2. Generate Your Client Config
+
+Run `opensecond-memory setup <client>` (supports `--space`, `--readonly`, `--db`, `--embed-url`, `--http`):
+
+```bash
+opensecond-memory setup t3code --space personal
+opensecond-memory setup claude --space personal
+opensecond-memory setup cursor --space personal
+opensecond-memory setup agy --space personal
+opensecond-memory setup zed --space personal
+opensecond-memory setup codex --space personal
+```
+
+---
+
+## Client Setup Snippets
+
+### T3 Code (`~/.t3/userdata/settings.json`)
+
+```json
+{
+  "mcpServers": {
+    "opensecond-memory": {
+      "command": "opensecond-memory",
+      "args": ["mcp", "--space", "personal"]
+    }
+  }
+}
+```
+
+### Claude Code (`.mcp.json` or `~/.claude.json`)
+
+```json
+{
+  "mcpServers": {
+    "opensecond-memory": {
+      "type": "stdio",
+      "command": "opensecond-memory",
+      "args": ["mcp", "--space", "personal"]
+    }
+  }
+}
+```
+
+Or via CLI:
+
+```bash
+claude mcp add opensecond-memory -- opensecond-memory mcp --space personal
+```
+
+### Cursor (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "opensecond-memory": {
+      "command": "opensecond-memory",
+      "args": ["mcp", "--space", "personal"]
+    }
+  }
+}
+```
+
+### Antigravity (`~/.gemini/antigravity/mcp_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "opensecond-memory": {
+      "command": "opensecond-memory",
+      "args": ["mcp", "--space", "personal"]
+    }
+  }
+}
+```
+
+### Zed (`~/.config/zed/settings.json`)
+
+```json
+{
+  "context_servers": {
+    "opensecond-memory": {
+      "command": {
+        "path": "opensecond-memory",
+        "args": ["mcp", "--space", "personal"]
+      }
+    }
+  }
+}
+```
+
+### Codex (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.opensecond_memory]
+command = "opensecond-memory"
+args = ["mcp", "--space", "personal"]
+```
+
+### Streamable HTTP Server Mode
+
+Run a shared local daemon with optional Bearer token authentication:
+
+```bash
+opensecond-memory serve \
+  --listen 127.0.0.1:8742 \
+  --token "$OPENSECOND_MEMORY_TOKEN" \
+  --space personal
+```
+
+Endpoints:
+- `POST /mcp` — JSON-RPC 2.0 Streamable HTTP endpoint (supports single messages & batch arrays; emits `Mcp-Session-Id`).
+- `GET /health` — Unauthenticated liveness & policy snapshot (`status`, `service`, `version`, `readonly`, `allowed_spaces`).
+- `DELETE /mcp` — Ends a client session (`204 No Content`).
+
+Generate an HTTP client snippet with:
+
+```bash
+opensecond-memory setup t3code --http http://127.0.0.1:8742/mcp
+```
+
+---
+
+## MCP Tools & Resources
+
+### Tools (7)
+
+| Tool | Description | Mutates? |
+| --- | --- | --- |
+| `memory_profile` | Synthesize a token-budgeted Markdown profile (active facts, lessons, conflicts, decaying memories). | No |
+| `memory_remember` | Store a fact with grounding, AGM belief revision, auto-supersession, optional graph links, and FSRS-5 initialization. | Yes |
+| `memory_recall` | Hybrid retrieval (FTS5 BM25 + spreading activation + FSRS-5 weighting + optional embeddings) with auto-reinforcement unless `--readonly`. | Yes (when reinforcing) |
+| `memory_forget` | Retract a fact with an auditable tombstone entry in revision history and purge active index/graph/retention rows. | Yes |
+| `memory_graph` | Actions: `inspect`, `link`, `unlink`, `upsert` on Space-partitioned concepts and weighted edges (`requires`, `solves`, `contrasts_with`, `part_of`, `extends`). | `link`/`unlink`/`upsert` |
+| `memory_lesson` | Actions: `list`, `log`, `promote`, `drop` for trial and standing correction rules. | `log`/`promote`/`drop` |
+| `memory_spaces` | List Spaces permitted by `--space` with fact, concept, lesson, conflict, and due-review counts. | No |
+
+### Resources (2 templates)
+
+- `memory://profile/{space}` — Token-budgeted Markdown profile for `{space}`
+- `memory://lessons/{space}` — Active standing and trial lessons for `{space}`
+
+Server boundary flags (`--space` allowlist and `--readonly`) are enforced unconditionally on every tool call and resource read — clients cannot escape their allowed Space(s) via tool arguments.
+
+---
+
+## CLI Reference
+
+```bash
+opensecond-memory remember "uses Rust edition 2024" --title "Toolchain" --subject repo --attribute edition --pinned
+opensecond-memory recall "Rust edition" --limit 5
+opensecond-memory profile --max-tokens 1200
+opensecond-memory spaces
+opensecond-memory graph inspect --hops 2
+opensecond-memory graph link <from-id> <to-id> --kind requires --weight 1.4
+opensecond-memory lessons log "Always run cargo fmt before committing"
+opensecond-memory lessons promote 1
+opensecond-memory lessons drop 1
+opensecond-memory stats --history
+opensecond-memory stats --conflicts
+opensecond-memory stats --review <item-id> --outcome boost
+```
+
+---
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENSECOND_MEMORY_DB` | `~/.opensecond-memory/memory.db` | SQLite database file path |
+| `OPENSECOND_MEMORY_SPACES` | *(unrestricted)* | Comma-separated Space allowlist |
+| `OPENSECOND_MEMORY_READONLY` | `false` | Refuse mutations and skip recall reinforcement |
+| `OPENSECOND_MEMORY_LISTEN` | `127.0.0.1:8742` | Bind address for `serve` |
+| `OPENSECOND_MEMORY_TOKEN` | *(none)* | Bearer auth token required on `/mcp` |
+| `OPENSECOND_MEMORY_EMBED_URL` | *(none)* | Optional local HTTP embedding endpoint (OpenAI-compatible or Ollama) |
+| `OPENSECOND_MEMORY_EMBED_MODEL` | `nomic-embed-text` | Embedding model identifier |
+| `OPENSECOND_MEMORY_EMBED_API_KEY` | *(none)* | Optional Bearer key for the embedding endpoint |
+
+Works 100% offline with zero external services when `OPENSECOND_MEMORY_EMBED_URL` is unset.
+
+---
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+cargo test --all-features --locked
+```
+
+---
+
+## License
+
+Dual-licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.

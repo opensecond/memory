@@ -1,0 +1,2483 @@
+//! Unified local SQLite memory engine combining `opensecond-scope`, `opensecond-ground`,
+//! `opensecond-revision`, `opensecond-mnemonic`, FTS5 BM25 search, lessons/corrections,
+//! and optional local HTTP embeddings.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use opensecond_mnemonic::{
+    Concept, ConceptLink, ConceptState, Parameters, QueuePolicy, SECONDS_PER_DAY, SourceRef,
+    Timestamp as MnemonicTimestamp, queue,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::cognition::{SpaceCognition, SpaceCognitionSnapshot};
+use crate::embed::{EmbedClient, EmbedConfig, cosine_similarity, decode_vector, encode_vector};
+use crate::error::MemoryError;
+use crate::mnemonic::{
+    apply_review, build_graph_view, evaluate_retention, health_str, initial_review, link_kind_str,
+    make_concept_state, parse_link_kind, parse_review_outcome, spreading_activation,
+};
+use crate::schema::init_connection;
+use crate::space::AccessPolicy;
+use crate::types::{
+    AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, FactStatus,
+    ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
+    LessonRecord, LessonStatus, LogLessonRequest, MemoryStats, ProfileView, RecallHit,
+    RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
+    RetentionReviewReceipt, RevisionHistoryEntry, SpaceSummary,
+};
+
+const MAX_AUTO_REINFORCE: usize = 5;
+const DEFAULT_MAX_PROFILE_TOKENS: usize = 1500;
+
+/// Returns current Unix timestamp in seconds.
+pub fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Core local-first memory engine backed by SQLite WAL + FTS5.
+#[derive(Debug)]
+pub struct MemoryEngine {
+    conn: Connection,
+    policy: AccessPolicy,
+    embed: Option<EmbedClient>,
+    params: Parameters,
+    queue_policy: QueuePolicy,
+    db_path: Option<PathBuf>,
+}
+
+impl MemoryEngine {
+    /// Opens (or creates) a SQLite-backed memory database at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Io`], [`MemoryError::Storage`], or [`MemoryError::Embedding`].
+    pub fn open(
+        path: impl AsRef<Path>,
+        policy: AccessPolicy,
+        embed_cfg: Option<EmbedConfig>,
+    ) -> Result<Self, MemoryError> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(&path)?;
+        init_connection(&conn)?;
+        let embed = embed_cfg.map(EmbedClient::new).transpose()?;
+        Ok(Self {
+            conn,
+            policy,
+            embed,
+            params: Parameters::default(),
+            queue_policy: QueuePolicy::default(),
+            db_path: Some(path),
+        })
+    }
+
+    /// Opens an isolated in-memory SQLite database (useful for tests).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] or [`MemoryError::Embedding`].
+    pub fn open_in_memory(
+        policy: AccessPolicy,
+        embed_cfg: Option<EmbedConfig>,
+    ) -> Result<Self, MemoryError> {
+        let conn = Connection::open_in_memory()?;
+        init_connection(&conn)?;
+        let embed = embed_cfg.map(EmbedClient::new).transpose()?;
+        Ok(Self {
+            conn,
+            policy,
+            embed,
+            params: Parameters::default(),
+            queue_policy: QueuePolicy::default(),
+            db_path: None,
+        })
+    }
+
+    /// Borrows the active [`AccessPolicy`].
+    pub const fn policy(&self) -> &AccessPolicy {
+        &self.policy
+    }
+
+    /// Returns the filesystem path of the SQLite database, if file-backed.
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    /// Grounds, revises, persists, and optionally embeds a new memory fact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on policy refusal, invalid input, cognition error, or storage failure.
+    pub async fn remember(&mut self, req: RememberRequest) -> Result<RememberReceipt, MemoryError> {
+        let now_secs = now_unix_secs();
+        let embed_client = self.embed.clone();
+        let mut receipt = self.remember_at(req, now_secs)?;
+        if let Some(client) = embed_client
+            && receipt.fact.status == FactStatus::Active
+        {
+            let text = embedding_text(&receipt.fact);
+            match client.embed(&text).await {
+                Ok(vec) => {
+                    self.store_embedding(
+                        &receipt.fact.id,
+                        &receipt.fact.space,
+                        client.model(),
+                        &vec,
+                        now_secs,
+                    )?;
+                    receipt.embedded = true;
+                }
+                Err(err) => {
+                    tracing::warn!("optional embedding failed for {}: {err}", receipt.fact.id);
+                }
+            }
+        }
+        Ok(receipt)
+    }
+
+    /// Stores a memory fact deterministically at `now_secs` (without network calls).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on policy refusal, invalid input, cognition error, or storage failure.
+    #[allow(clippy::too_many_lines)]
+    pub fn remember_at(
+        &mut self,
+        req: RememberRequest,
+        now_secs: i64,
+    ) -> Result<RememberReceipt, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let value = req.value.trim().to_owned();
+        if value.is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "memory value cannot be empty".to_owned(),
+            ));
+        }
+
+        let title = req
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| short_title(&value), str::to_owned);
+        let subject = req
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| title.clone(), str::to_owned);
+        let raw_attr = req
+            .attribute
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("fact_value");
+        let category = req
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("general")
+            .to_ascii_lowercase();
+        let authority = req.authority.unwrap_or_default();
+        let source = req
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("mcp")
+            .to_owned();
+        let evidence = req
+            .evidence
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let tags: Vec<String> = req
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        // Validate any requested graph links up front so cross-space targets refuse cleanly.
+        let mut parsed_links = Vec::with_capacity(req.links.len());
+        for link in &req.links {
+            let target = link.to.trim();
+            if target.is_empty() {
+                return Err(MemoryError::InvalidInput(
+                    "link target concept id cannot be empty".to_owned(),
+                ));
+            }
+            let kind = parse_link_kind(&link.kind)?;
+            let weight = link.weight.unwrap_or(1.0);
+            if !weight.is_finite() || !(0.1..=2.0).contains(&weight) {
+                return Err(MemoryError::InvalidInput(
+                    "edge weight must be finite and within 0.1..=2.0".to_owned(),
+                ));
+            }
+            self.ensure_concept_not_foreign(&space, target)?;
+            parsed_links.push((target.to_owned(), kind, weight, link.rationale.clone()));
+        }
+
+        self.ensure_space_row(&space, now_secs)?;
+        let fact_id = self.next_fact_id(&space, &category, &title)?;
+
+        let mut cog = self.load_cognition(&space)?;
+        let belief = cog.record_fact(
+            &fact_id,
+            &subject,
+            raw_attr,
+            &value,
+            authority,
+            &source,
+            evidence.as_deref(),
+            req.valid_from,
+            req.valid_until,
+            now_secs,
+        )?;
+        self.save_cognition(&space, &cog, now_secs)?;
+        self.insert_revision_history(&belief.history_entry)?;
+
+        if let Some(existing_id) = belief.reinforced_fact_id.as_deref()
+            && let Some(mut existing) = self.get_fact_raw(&space, existing_id)?
+        {
+            existing.updated_at = now_secs;
+            if req.pinned && !existing.pinned {
+                existing.pinned = true;
+            }
+            self.conn.execute(
+                "UPDATE facts SET updated_at = ?1, pinned = ?2 WHERE id = ?3 AND space = ?4",
+                params![
+                    now_secs,
+                    i64::from(existing.pinned),
+                    existing.id,
+                    existing.space
+                ],
+            )?;
+            let (r, stab) = self.reinforce_item_internal(
+                &space,
+                &existing.id,
+                &existing.title,
+                "reinforce",
+                now_secs,
+            )?;
+            return Ok(RememberReceipt {
+                fact: existing,
+                outcome: belief.outcome,
+                slot_key: belief.slot_key,
+                entity_id: belief.entity_id,
+                claim_id: belief.claim_id,
+                superseded_fact_ids: Vec::new(),
+                conflict_id: None,
+                incumbent_fact_id: None,
+                retrievability: r,
+                stability_days: stab,
+                embedded: false,
+            });
+        }
+
+        let superseded_by = belief.incumbent_fact_id.clone();
+        let fact = FactRecord {
+            id: fact_id.clone(),
+            space: space.clone(),
+            subject,
+            attribute: belief.attribute.clone(),
+            value,
+            title,
+            category,
+            authority,
+            source,
+            evidence,
+            slot_key: belief.slot_key.clone(),
+            entity_id: belief.entity_id.clone(),
+            claim_id: belief.claim_id.clone(),
+            status: belief.status,
+            superseded_by,
+            pinned: req.pinned,
+            valid_from: belief.valid_from,
+            valid_until: req.valid_until,
+            created_at: now_secs,
+            updated_at: now_secs,
+            last_recalled_at: None,
+            tags,
+        };
+
+        let tags_json = serde_json::to_string(&fact.tags)?;
+        self.conn.execute(
+            "INSERT INTO facts (
+                id, space, subject, attribute, value, title, category, authority, source,
+                evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18, ?19, ?20, ?21, ?22
+             )",
+            params![
+                fact.id,
+                fact.space,
+                fact.subject,
+                fact.attribute,
+                fact.value,
+                fact.title,
+                fact.category,
+                fact.authority.as_str(),
+                fact.source,
+                fact.evidence,
+                fact.slot_key,
+                fact.entity_id,
+                fact.claim_id,
+                fact.status.as_str(),
+                fact.superseded_by,
+                i64::from(fact.pinned),
+                fact.valid_from,
+                fact.valid_until,
+                fact.created_at,
+                fact.updated_at,
+                fact.last_recalled_at,
+                tags_json,
+            ],
+        )?;
+
+        for old_id in &belief.superseded_fact_ids {
+            self.conn.execute(
+                "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+                 WHERE space = ?3 AND id = ?4",
+                params![fact.id, now_secs, space, old_id],
+            )?;
+            self.delete_fts_row(&space, old_id)?;
+        }
+        for peer_id in &belief.contested_fact_ids {
+            self.conn.execute(
+                "UPDATE facts SET status = 'contested', updated_at = ?1
+                 WHERE space = ?2 AND id = ?3",
+                params![now_secs, space, peer_id],
+            )?;
+        }
+
+        if matches!(fact.status, FactStatus::Active | FactStatus::Contested) {
+            self.upsert_fts_row(&fact)?;
+        }
+
+        let (retrievability, stability_days) =
+            if matches!(fact.status, FactStatus::Active | FactStatus::Contested) {
+                self.sync_concept_for_fact(&fact, now_secs)?;
+                let init = self.ensure_initial_retention(
+                    &space,
+                    &fact.id,
+                    &fact.title,
+                    fact.pinned,
+                    now_secs,
+                )?;
+                for (target, kind, weight, rationale) in parsed_links {
+                    self.ensure_concept_exists_or_create(&space, &target, &target, now_secs)?;
+                    self.upsert_edge_row(
+                        &space,
+                        &fact.id,
+                        &target,
+                        link_kind_str(kind),
+                        weight,
+                        rationale.as_deref(),
+                        now_secs,
+                    )?;
+                }
+                init
+            } else {
+                (None, None)
+            };
+
+        Ok(RememberReceipt {
+            fact,
+            outcome: belief.outcome,
+            slot_key: belief.slot_key,
+            entity_id: belief.entity_id,
+            claim_id: belief.claim_id,
+            superseded_fact_ids: belief.superseded_fact_ids,
+            conflict_id: belief.conflict_id,
+            incumbent_fact_id: belief.incumbent_fact_id,
+            retrievability,
+            stability_days,
+            embedded: false,
+        })
+    }
+
+    /// Runs hybrid recall combining FTS5 BM25, optional HTTP embeddings, concept-graph
+    /// spreading activation, and FSRS-5 retention weighting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    pub async fn recall(&mut self, req: RecallRequest) -> Result<RecallResponse, MemoryError> {
+        let now_secs = now_unix_secs();
+        let query_vec = if let Some(client) = self.embed.clone()
+            && !req.query.trim().is_empty()
+        {
+            match client.embed(req.query.trim()).await {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    tracing::warn!("optional query embedding failed: {err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.recall_at(req, now_secs, query_vec.as_deref())
+    }
+
+    /// Deterministic hybrid recall executed at `now_secs` with optional precomputed query vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+    pub fn recall_at(
+        &mut self,
+        req: RecallRequest,
+        now_secs: i64,
+        query_embedding: Option<&[f32]>,
+    ) -> Result<RecallResponse, MemoryError> {
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let limit = req.limit.unwrap_or(10).clamp(1, 50);
+        let hops = req.graph_hops.unwrap_or(1).clamp(0, 3);
+        let query = req.query.trim().to_owned();
+
+        let lexical_scores = self.lexical_search(&space, &query, req.include_superseded)?;
+        let (embedding_scores, used_embeddings) = if let Some(qvec) = query_embedding {
+            let scores = self.embedding_search(&space, qvec)?;
+            let used = !scores.is_empty();
+            (scores, used)
+        } else {
+            (BTreeMap::new(), false)
+        };
+
+        let mut candidate_ids: BTreeSet<String> = BTreeSet::new();
+        for id in lexical_scores.keys() {
+            candidate_ids.insert(id.clone());
+        }
+        for (id, score) in &embedding_scores {
+            if *score > 0.25 {
+                candidate_ids.insert(id.clone());
+            }
+        }
+
+        // Seed spreading activation from top lexical + embedding matches.
+        let mut seed_scores: Vec<(String, f64)> = candidate_ids
+            .iter()
+            .map(|id| {
+                let lex = lexical_scores.get(id).copied().unwrap_or(0.0);
+                let emb = embedding_scores.get(id).copied().unwrap_or(0.0).max(0.0);
+                (id.clone(), (lex + emb).min(1.5))
+            })
+            .collect();
+        seed_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        seed_scores.truncate(8);
+
+        let graph_boosts = if hops > 0 && !seed_scores.is_empty() {
+            let (concepts, links, weights, _fact_links, _edge_meta) =
+                self.load_graph_parts(&space)?;
+            spreading_activation(&concepts, &links, &weights, &seed_scores, hops)
+        } else {
+            BTreeMap::new()
+        };
+
+        for (id, boost) in &graph_boosts {
+            if *boost > 0.05 {
+                candidate_ids.insert(id.clone());
+            }
+        }
+
+        // If query is empty, list most recent active facts in this Space.
+        if query.is_empty() && candidate_ids.is_empty() {
+            for id in self.recent_fact_ids(&space, limit, req.include_superseded)? {
+                candidate_ids.insert(id);
+            }
+        }
+
+        let retention_map = self.load_retention_states(&space)?;
+        let mut hits = Vec::new();
+        for id in candidate_ids {
+            let Some(fact) = self.get_fact_raw(&space, &id)? else {
+                continue;
+            };
+            if !req.include_superseded
+                && !matches!(fact.status, FactStatus::Active | FactStatus::Contested)
+            {
+                continue;
+            }
+            let lex = lexical_scores.get(&id).copied().unwrap_or(0.0);
+            let emb = embedding_scores.get(&id).copied();
+            let graph_act = graph_boosts.get(&id).copied().unwrap_or(0.0);
+            let (r, health) = retention_map
+                .get(&id)
+                .map_or((None, opensecond_mnemonic::ConceptHealth::New), |st| {
+                    evaluate_retention(st, now_secs, &self.queue_policy)
+                });
+            let retention_weight = 0.65 + 0.35 * r.unwrap_or(0.8);
+            let emb_contrib = emb.unwrap_or(0.0).max(0.0) * if used_embeddings { 0.9 } else { 0.0 };
+            let base = lex * 1.0
+                + emb_contrib
+                + graph_act * 0.75
+                + if query.is_empty() { 0.1 } else { 0.0 };
+            let pin_bonus = if fact.pinned { 0.1 } else { 0.0 };
+            let score = (base + pin_bonus) * retention_weight;
+            hits.push(RecallHit {
+                fact,
+                score,
+                lexical_score: lex,
+                graph_activation: graph_act,
+                embedding_score: emb,
+                retrievability: r,
+                health: health_str(health).to_owned(),
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.fact.updated_at.cmp(&a.fact.updated_at))
+                .then_with(|| a.fact.id.cmp(&b.fact.id))
+        });
+        hits.truncate(limit);
+
+        let should_reinforce = !self.policy.is_readonly() && req.reinforce.unwrap_or(true);
+        let mut reinforced = false;
+        if should_reinforce {
+            for hit in hits.iter_mut().take(MAX_AUTO_REINFORCE) {
+                if hit.fact.status == FactStatus::Active {
+                    let (new_r, _) = self.reinforce_item_internal(
+                        &space,
+                        &hit.fact.id,
+                        &hit.fact.title,
+                        "recall",
+                        now_secs,
+                    )?;
+                    self.conn.execute(
+                        "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
+                        params![now_secs, space, hit.fact.id],
+                    )?;
+                    hit.fact.last_recalled_at = Some(now_secs);
+                    hit.retrievability = new_r;
+                    reinforced = true;
+                }
+            }
+        }
+
+        Ok(RecallResponse {
+            space,
+            query,
+            hits,
+            reinforced,
+            used_embeddings,
+        })
+    }
+
+    /// Retracts (forgets) a fact from a Space, keeping a tombstone audit entry while removing
+    /// it from active recall, the concept graph, retention scheduling, and embeddings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or missing fact.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn forget_at(
+        &mut self,
+        req: ForgetRequest,
+        now_secs: i64,
+    ) -> Result<ForgetReceipt, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let fact_id = req.fact_id.trim();
+        let Some(fact) = self.get_fact_raw(&space, fact_id)? else {
+            return Err(MemoryError::NotFound(format!(
+                "fact '{fact_id}' not found in space '{space}'"
+            )));
+        };
+
+        let reason = req
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Forgotten by user request");
+
+        let mut cog = self.load_cognition(&space)?;
+        let (entry, restored_fact_ids) =
+            cog.retract_fact(fact_id, &fact.claim_id, reason, now_secs)?;
+        self.save_cognition(&space, &cog, now_secs)?;
+        self.insert_revision_history(&entry)?;
+
+        self.conn.execute(
+            "UPDATE facts SET status = 'retracted', updated_at = ?1 WHERE space = ?2 AND id = ?3",
+            params![now_secs, space, fact_id],
+        )?;
+        self.delete_fts_row(&space, fact_id)?;
+        self.conn.execute(
+            "DELETE FROM fact_embeddings WHERE space = ?1 AND fact_id = ?2",
+            params![space, fact_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM concept_edges WHERE space = ?1 AND (from_concept_id = ?2 OR to_concept_id = ?2)",
+            params![space, fact_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM concepts WHERE space = ?1 AND (concept_id = ?2 OR fact_id = ?2)",
+            params![space, fact_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM retention_states WHERE space = ?1 AND item_id = ?2",
+            params![space, fact_id],
+        )?;
+
+        for peer_id in &restored_fact_ids {
+            self.conn.execute(
+                "UPDATE facts SET status = 'active', updated_at = ?1 WHERE space = ?2 AND id = ?3",
+                params![now_secs, space, peer_id],
+            )?;
+            if let Some(peer) = self.get_fact_raw(&space, peer_id)? {
+                self.upsert_fts_row(&peer)?;
+            }
+        }
+
+        Ok(ForgetReceipt {
+            space,
+            fact_id: fact_id.to_owned(),
+            receipt_id: entry.receipt_id,
+            restored_fact_ids,
+        })
+    }
+
+    /// Synthesizes a token-budgeted Markdown memory profile for one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    #[allow(clippy::too_many_lines)]
+    pub fn profile_at(
+        &self,
+        space_opt: Option<&str>,
+        max_tokens: usize,
+        include_lessons: bool,
+        include_decaying: bool,
+        now_secs: i64,
+    ) -> Result<ProfileView, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let budget = if max_tokens == 0 {
+            DEFAULT_MAX_PROFILE_TOKENS
+        } else {
+            max_tokens.clamp(64, 16_000)
+        };
+
+        let mut lines = vec![format!("# Memory Profile — {space}")];
+        let mut standing_lessons = 0_usize;
+        let mut trial_lessons = 0_usize;
+
+        if include_lessons {
+            let lessons = self.lesson_list(Some(&space), Some("active"))?;
+            let standing: Vec<&LessonRecord> = lessons
+                .iter()
+                .filter(|l| l.status == LessonStatus::Standing)
+                .collect();
+            let trials: Vec<&LessonRecord> = lessons
+                .iter()
+                .filter(|l| l.status == LessonStatus::Trial)
+                .collect();
+            if !standing.is_empty() {
+                lines.push(String::new());
+                lines.push("## Standing Lessons".to_owned());
+                for l in standing {
+                    standing_lessons += 1;
+                    lines.push(format!("- [#{}] {}", l.lesson_id, l.rule));
+                }
+            }
+            if !trials.is_empty() {
+                lines.push(String::new());
+                lines.push("## Trial Lessons".to_owned());
+                for l in trials {
+                    trial_lessons += 1;
+                    lines.push(format!("- [#{} trial] {}", l.lesson_id, l.rule));
+                }
+            }
+        }
+
+        let retention_map = self.load_retention_states(&space)?;
+        let facts = self.list_active_facts(&space)?;
+        let mut ranked: Vec<(FactRecord, f64, opensecond_mnemonic::ConceptHealth)> = facts
+            .into_iter()
+            .map(|f| {
+                let (r, health) = retention_map
+                    .get(&f.id)
+                    .map_or((None, opensecond_mnemonic::ConceptHealth::New), |st| {
+                        evaluate_retention(st, now_secs, &self.queue_policy)
+                    });
+                (f, r.unwrap_or(1.0), health)
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| {
+            b.0.pinned
+                .cmp(&a.0.pinned)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| b.0.updated_at.cmp(&a.0.updated_at))
+                .then_with(|| a.0.id.cmp(&b.0.id))
+        });
+
+        let mut spent = approx_tokens(&lines.join("\n"));
+        let mut by_category: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut included_facts = 0_usize;
+        let mut decaying_items = Vec::new();
+
+        for (fact, r, health) in ranked {
+            if matches!(
+                health,
+                opensecond_mnemonic::ConceptHealth::Due
+                    | opensecond_mnemonic::ConceptHealth::Fading
+            ) {
+                decaying_items.push((fact.id.clone(), fact.title.clone(), r));
+            }
+            let pin = if fact.pinned { "[pinned] " } else { "" };
+            let bullet = format!(
+                "- {pin}**{}** ({}={}): {} `{}`",
+                fact.title, fact.subject, fact.attribute, fact.value, fact.id
+            );
+            let cost = approx_tokens(&bullet) + 1;
+            if spent + cost > budget && included_facts > 0 {
+                continue;
+            }
+            spent += cost;
+            included_facts += 1;
+            by_category.entry(fact.category).or_default().push(bullet);
+        }
+
+        for (category, bullets) in by_category {
+            lines.push(String::new());
+            lines.push(format!("## {}", title_case(&category)));
+            lines.extend(bullets);
+        }
+
+        let open_conflicts = self.open_conflicts(Some(&space))?.len();
+        let decaying_count = decaying_items.len();
+
+        if (open_conflicts > 0) || (include_decaying && decaying_count > 0) {
+            lines.push(String::new());
+            lines.push("## Attention".to_owned());
+            if open_conflicts > 0 {
+                lines.push(format!(
+                    "- {open_conflicts} open belief conflict(s) pending resolution."
+                ));
+            }
+            if include_decaying {
+                for (id, title, r) in decaying_items.iter().take(5) {
+                    lines.push(format!(
+                        "- Decaying memory `{id}` ({title}): retrievability {:.0}%",
+                        r * 100.0
+                    ));
+                }
+            }
+        }
+
+        let markdown = lines.join("\n");
+        let estimated_tokens = approx_tokens(&markdown);
+        Ok(ProfileView {
+            space,
+            markdown,
+            fact_count: included_facts,
+            standing_lessons,
+            trial_lessons,
+            open_conflicts,
+            decaying_count,
+            estimated_tokens,
+        })
+    }
+
+    /// Inspects the full Space concept graph or a bounded neighborhood around `concept_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or unknown `concept_id`.
+    pub fn graph_inspect_at(
+        &self,
+        space_opt: Option<&str>,
+        concept_id: Option<&str>,
+        hops: usize,
+        now_secs: i64,
+    ) -> Result<GraphView, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let (concepts, links, _weights, fact_links, edge_meta) = self.load_graph_parts(&space)?;
+        let retention_states = self.load_retention_states(&space)?;
+        build_graph_view(
+            &space,
+            &concepts,
+            &links,
+            &fact_links,
+            &edge_meta,
+            &retention_states,
+            concept_id,
+            hops,
+            now_secs,
+            &self.queue_policy,
+        )
+    }
+
+    /// Creates or updates a standalone concept node inside one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or storage failure.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn graph_upsert_concept_at(
+        &mut self,
+        req: GraphUpsertConceptRequest,
+        now_secs: i64,
+    ) -> Result<ConceptNodeView, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let cid = req.concept_id.trim();
+        if cid.is_empty() || req.title.trim().is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "concept_id and title cannot be empty".to_owned(),
+            ));
+        }
+        self.ensure_concept_not_foreign(&space, cid)?;
+        self.ensure_space_row(&space, now_secs)?;
+
+        let topics_json = serde_json::to_string(&req.topics)?;
+        let sources_json = serde_json::to_string(&vec![format!("concept:{cid}")])?;
+        self.conn.execute(
+            "INSERT INTO concepts (
+                space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
+                topics_json, sources_json, created_at, updated_at
+             ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+             ON CONFLICT(space, concept_id) DO UPDATE SET
+                title = excluded.title,
+                intuition = excluded.intuition,
+                formal_anchor = excluded.formal_anchor,
+                where_it_breaks = excluded.where_it_breaks,
+                topics_json = excluded.topics_json,
+                updated_at = excluded.updated_at",
+            params![
+                space,
+                cid,
+                req.title.trim(),
+                req.intuition.trim(),
+                req.formal_anchor,
+                req.where_it_breaks,
+                topics_json,
+                sources_json,
+                now_secs
+            ],
+        )?;
+        let _ = self.ensure_initial_retention(&space, cid, req.title.trim(), false, now_secs)?;
+        let view = self.graph_inspect_at(Some(&space), Some(cid), 1, now_secs)?;
+        view.nodes
+            .into_iter()
+            .next()
+            .ok_or_else(|| MemoryError::NotFound(format!("concept '{cid}' not found")))
+    }
+
+    /// Creates or updates a weighted directed concept-graph edge inside one Space.
+    ///
+    /// Strictly refuses cross-Space endpoint references using `opensecond-scope`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, cross-Space refusal, or invalid input.
+    pub fn graph_link_at(
+        &mut self,
+        req: GraphLinkRequest,
+        now_secs: i64,
+    ) -> Result<ConceptEdgeView, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let from = req.from.trim();
+        let to = req.to.trim();
+        if from.is_empty() || to.is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "concept identifiers cannot be empty".to_owned(),
+            ));
+        }
+        if from == to {
+            return Err(MemoryError::InvalidInput(format!(
+                "cannot link concept '{from}' to itself"
+            )));
+        }
+        let kind = parse_link_kind(&req.kind)?;
+        let weight = req.weight.unwrap_or(1.0);
+        if !weight.is_finite() || !(0.1..=2.0).contains(&weight) {
+            return Err(MemoryError::InvalidInput(
+                "weight must be finite and within 0.1..=2.0".to_owned(),
+            ));
+        }
+
+        self.ensure_concept_not_foreign(&space, from)?;
+        self.ensure_concept_not_foreign(&space, to)?;
+        self.ensure_space_row(&space, now_secs)?;
+
+        let from_exists = self.concept_exists(&space, from)?;
+        if !from_exists {
+            let title = req.from_title.as_deref().unwrap_or(from);
+            self.ensure_concept_exists_or_create(&space, from, title, now_secs)?;
+        }
+        let to_exists = self.concept_exists(&space, to)?;
+        if !to_exists {
+            let title = req.to_title.as_deref().unwrap_or(to);
+            self.ensure_concept_exists_or_create(&space, to, title, now_secs)?;
+        }
+
+        let kind_label = link_kind_str(kind);
+        self.upsert_edge_row(
+            &space,
+            from,
+            to,
+            kind_label,
+            weight,
+            req.rationale.as_deref(),
+            now_secs,
+        )?;
+        Ok(ConceptEdgeView {
+            space,
+            from_concept_id: from.to_owned(),
+            to_concept_id: to.to_owned(),
+            kind: kind_label.to_owned(),
+            weight,
+            rationale: req.rationale,
+            created_at: now_secs,
+            updated_at: now_secs,
+        })
+    }
+
+    /// Removes a directed concept-graph edge inside one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or invalid link kind.
+    pub fn graph_unlink(
+        &mut self,
+        space_opt: Option<&str>,
+        from: &str,
+        to: &str,
+        kind: &str,
+    ) -> Result<bool, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        let kind_label = link_kind_str(parse_link_kind(kind)?);
+        let changed = self.conn.execute(
+            "DELETE FROM concept_edges
+             WHERE space = ?1 AND from_concept_id = ?2 AND to_concept_id = ?3 AND link_kind = ?4",
+            params![space, from.trim(), to.trim(), kind_label],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Logs a new lesson/correction (trial by default, or standing if requested).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or empty rule.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn lesson_log_at(
+        &mut self,
+        req: LogLessonRequest,
+        now_secs: i64,
+    ) -> Result<LessonRecord, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let rule = req.rule.trim();
+        if rule.is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "lesson rule cannot be empty".to_owned(),
+            ));
+        }
+        self.ensure_space_row(&space, now_secs)?;
+        let status = if req.standing {
+            LessonStatus::Standing
+        } else {
+            LessonStatus::Trial
+        };
+        let promoted_at = req.standing.then_some(now_secs);
+        let source = req
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("mcp");
+        self.conn.execute(
+            "INSERT INTO lessons (space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, NULL)",
+            params![space, rule, req.said, req.wrong, status.as_str(), source, now_secs, promoted_at],
+        )?;
+        let lesson_id = self.conn.last_insert_rowid();
+        self.get_lesson(&space, lesson_id)
+    }
+
+    /// Lists lessons in one Space filtered by status (`active`, `trial`, `standing`, `dropped`, `all`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or invalid status filter.
+    pub fn lesson_list(
+        &self,
+        space_opt: Option<&str>,
+        status_opt: Option<&str>,
+    ) -> Result<Vec<LessonRecord>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let filter = status_opt
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("active")
+            .to_ascii_lowercase();
+        let (sql, bind_status): (&str, Option<&str>) = match filter.as_str() {
+            "active" => (
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                 FROM lessons WHERE space = ?1 AND status IN ('trial', 'standing') ORDER BY status ASC, lesson_id ASC",
+                None,
+            ),
+            "all" => (
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                 FROM lessons WHERE space = ?1 ORDER BY lesson_id ASC",
+                None,
+            ),
+            "trial" | "standing" | "dropped" => (
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                 FROM lessons WHERE space = ?1 AND status = ?2 ORDER BY lesson_id ASC",
+                Some(filter.as_str()),
+            ),
+            other => {
+                return Err(MemoryError::InvalidInput(format!(
+                    "unknown lesson status filter '{other}'; expected active, trial, standing, dropped, or all"
+                )));
+            }
+        };
+
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = if let Some(st) = bind_status {
+            stmt.query_map(params![space, st], row_to_lesson)?
+        } else {
+            stmt.query_map(params![space], row_to_lesson)?
+        };
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Promotes a trial lesson to a standing rule inside `space_opt`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, cross-Space mismatch, or missing lesson.
+    pub fn lesson_promote_at(
+        &mut self,
+        space_opt: Option<&str>,
+        lesson_id: i64,
+        new_rule: Option<&str>,
+        now_secs: i64,
+    ) -> Result<LessonRecord, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        let existing_space = self.lesson_space(lesson_id)?;
+        self.policy.assert_same_space(&space, &existing_space)?;
+
+        if let Some(rule) = new_rule.map(str::trim).filter(|s| !s.is_empty()) {
+            self.conn.execute(
+                "UPDATE lessons SET rule = ?1, status = 'standing', promoted_at = ?2, dropped_at = NULL, updated_at = ?2
+                 WHERE space = ?3 AND lesson_id = ?4",
+                params![rule, now_secs, space, lesson_id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE lessons SET status = 'standing', promoted_at = ?1, dropped_at = NULL, updated_at = ?1
+                 WHERE space = ?2 AND lesson_id = ?3",
+                params![now_secs, space, lesson_id],
+            )?;
+        }
+        self.get_lesson(&space, lesson_id)
+    }
+
+    /// Drops a lesson inside `space_opt`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, cross-Space mismatch, or missing lesson.
+    pub fn lesson_drop_at(
+        &mut self,
+        space_opt: Option<&str>,
+        lesson_id: i64,
+        now_secs: i64,
+    ) -> Result<LessonRecord, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        let existing_space = self.lesson_space(lesson_id)?;
+        self.policy.assert_same_space(&space, &existing_space)?;
+
+        self.conn.execute(
+            "UPDATE lessons SET status = 'dropped', dropped_at = ?1, updated_at = ?1
+             WHERE space = ?2 AND lesson_id = ?3",
+            params![now_secs, space, lesson_id],
+        )?;
+        self.get_lesson(&space, lesson_id)
+    }
+
+    /// Lists all visible Spaces filtered strictly by [`AccessPolicy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] on SQLite query failure.
+    pub fn list_spaces_at(&self, now_secs: i64) -> Result<Vec<SpaceSummary>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space FROM spaces
+             UNION
+             SELECT DISTINCT space FROM facts
+             UNION
+             SELECT DISTINCT space FROM concepts
+             UNION
+             SELECT DISTINCT space FROM lessons",
+        )?;
+        let mut db_spaces = Vec::new();
+        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            db_spaces.push(row?);
+        }
+        let visible = self.policy.filter_visible_spaces(db_spaces);
+        let mut summaries = Vec::with_capacity(visible.len());
+        for sp in visible {
+            let active_facts: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = 'active'",
+                [&sp],
+                |r| r.get(0),
+            )?;
+            let concepts: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM concepts WHERE space = ?1",
+                [&sp],
+                |r| r.get(0),
+            )?;
+            let active_lessons: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM lessons WHERE space = ?1 AND status IN ('trial', 'standing')",
+                [&sp],
+                |r| r.get(0),
+            )?;
+            let open_conflicts = self.open_conflicts_for_space(&sp)?.len();
+            let retention_states = self.load_retention_states(&sp)?;
+            let due_items = retention_states
+                .values()
+                .filter(|st| {
+                    matches!(
+                        evaluate_retention(st, now_secs, &self.queue_policy).1,
+                        opensecond_mnemonic::ConceptHealth::Due
+                    )
+                })
+                .count();
+            summaries.push(SpaceSummary {
+                space: sp,
+                active_facts: usize::try_from(active_facts).unwrap_or(0),
+                concepts: usize::try_from(concepts).unwrap_or(0),
+                active_lessons: usize::try_from(active_lessons).unwrap_or(0),
+                open_conflicts,
+                due_items,
+            });
+        }
+        Ok(summaries)
+    }
+
+    /// Computes detailed Space statistics and FSRS-5 due queue ordered by `opensecond-mnemonic`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    #[allow(clippy::too_many_lines)]
+    pub fn stats_at(
+        &self,
+        space_opt: Option<&str>,
+        now_secs: i64,
+    ) -> Result<MemoryStats, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let active_facts = self.count_facts(&space, "active")?;
+        let superseded_facts = self.count_facts(&space, "superseded")?;
+        let contested_facts = self.count_facts(&space, "contested")?;
+        let retracted_facts = self.count_facts(&space, "retracted")?;
+        let held_facts = self.count_facts(&space, "held")?;
+
+        let concepts_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM concepts WHERE space = ?1",
+            [&space],
+            |r| r.get(0),
+        )?;
+        let edges_count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM concept_edges WHERE space = ?1",
+            [&space],
+            |r| r.get(0),
+        )?;
+        let standing_lessons = self.count_lessons(&space, "standing")?;
+        let trial_lessons = self.count_lessons(&space, "trial")?;
+        let dropped_lessons = self.count_lessons(&space, "dropped")?;
+        let open_conflicts = self.open_conflicts_for_space(&space)?.len();
+
+        let (concepts, links, _weights, _fact_links, _edge_meta) = self.load_graph_parts(&space)?;
+        let retention_states = self.load_retention_states(&space)?;
+        let retention_rows = self.load_retention_rows(&space)?;
+
+        let mut health_new = 0_usize;
+        let mut health_solid = 0_usize;
+        let mut health_fading = 0_usize;
+        let mut health_due = 0_usize;
+        for st in retention_states.values() {
+            match evaluate_retention(st, now_secs, &self.queue_policy).1 {
+                opensecond_mnemonic::ConceptHealth::New => health_new += 1,
+                opensecond_mnemonic::ConceptHealth::Solid => health_solid += 1,
+                opensecond_mnemonic::ConceptHealth::Fading => health_fading += 1,
+                opensecond_mnemonic::ConceptHealth::Due => health_due += 1,
+            }
+        }
+
+        let state_by_cid: std::collections::HashMap<_, _> = retention_states
+            .iter()
+            .map(|(k, v)| (opensecond_mnemonic::ConceptId::new(k.as_str()), v.clone()))
+            .collect();
+        let graph = opensecond_mnemonic::ConceptGraph::new(&concepts, &links);
+        let queue_items = queue::build_queue(
+            &concepts,
+            &state_by_cid,
+            &graph,
+            MnemonicTimestamp::from_unix_secs(now_secs),
+            &self.queue_policy,
+        );
+        let due_queue = queue_items
+            .into_iter()
+            .take(20)
+            .filter_map(|qi| {
+                let id = qi.concept_id.as_str();
+                let row = retention_rows.get(id)?;
+                Some(RetentionItemView {
+                    item_id: id.to_owned(),
+                    space: space.clone(),
+                    title: row.title.clone(),
+                    difficulty: row.difficulty,
+                    stability_days: row.stability,
+                    retrievability: qi.retrievability,
+                    health: health_str(qi.health).to_owned(),
+                    review_count: row.review_count,
+                    lapses: row.lapses,
+                    last_review_at: row.last_review_at,
+                    next_due_at: row.next_due_at,
+                })
+            })
+            .collect();
+
+        Ok(MemoryStats {
+            space,
+            active_facts,
+            superseded_facts,
+            contested_facts,
+            retracted_facts,
+            held_facts,
+            concepts: usize::try_from(concepts_count).unwrap_or(0),
+            edges: usize::try_from(edges_count).unwrap_or(0),
+            standing_lessons,
+            trial_lessons,
+            dropped_lessons,
+            open_conflicts,
+            health_new,
+            health_solid,
+            health_fading,
+            health_due,
+            due_queue,
+        })
+    }
+
+    /// Applies an explicit FSRS-5 review (`boost`, `easy`, `good`, `hard`, `again`) to an item.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, invalid outcome, or missing item.
+    #[allow(clippy::too_many_lines)]
+    pub fn review_item_at(
+        &mut self,
+        space_opt: Option<&str>,
+        item_id: &str,
+        outcome: &str,
+        note: Option<&str>,
+        now_secs: i64,
+    ) -> Result<RetentionReviewReceipt, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        let (label, rating) = parse_review_outcome(outcome)?;
+        let row = self
+            .load_retention_row(&space, item_id.trim())?
+            .ok_or_else(|| {
+                MemoryError::NotFound(format!(
+                    "retention item '{item_id}' not found in space '{space}'"
+                ))
+            })?;
+        let state = make_concept_state(
+            &space,
+            item_id.trim(),
+            row.difficulty,
+            row.stability,
+            row.last_review_at,
+            row.next_due_at,
+            row.review_count,
+            row.lapses,
+        );
+        let (elapsed_days, fsrs_out) = apply_review(
+            state.memory,
+            row.last_review_at,
+            rating,
+            now_secs,
+            &self.params,
+        )?;
+        let next_due = now_secs.saturating_add(
+            #[allow(clippy::cast_possible_truncation)]
+            ((fsrs_out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
+        );
+        let review_count = row.review_count.saturating_add(1);
+        let lapses = if state.memory.is_some() && rating == opensecond_mnemonic::Rating::Again {
+            row.lapses.saturating_add(1)
+        } else {
+            row.lapses
+        };
+        self.conn.execute(
+            "UPDATE retention_states SET
+                difficulty = ?1, stability = ?2, last_retrievability = ?3,
+                last_review_at = ?4, next_due_at = ?5, review_count = ?6,
+                lapses = ?7, last_outcome = ?8, updated_at = ?4
+             WHERE space = ?9 AND item_id = ?10",
+            params![
+                fsrs_out.state.difficulty,
+                fsrs_out.state.stability,
+                fsrs_out.retrievability_before,
+                now_secs,
+                next_due,
+                review_count,
+                lapses,
+                label,
+                space,
+                item_id.trim(),
+            ],
+        )?;
+        let review_id = format!("rrev-{now_secs}-{review_count}-{}", item_id.trim());
+        self.conn.execute(
+            "INSERT INTO retention_reviews (
+                review_id, space, item_id, outcome, rating, elapsed_days,
+                retrievability_before, difficulty_after, stability_after,
+                scheduled_interval_days, note, reviewed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                review_id,
+                space,
+                item_id.trim(),
+                label,
+                rating.to_string(),
+                elapsed_days,
+                fsrs_out.retrievability_before,
+                fsrs_out.state.difficulty,
+                fsrs_out.state.stability,
+                fsrs_out.next_interval_days,
+                note,
+                now_secs,
+            ],
+        )?;
+        let updated_state = make_concept_state(
+            &space,
+            item_id.trim(),
+            Some(fsrs_out.state.difficulty),
+            Some(fsrs_out.state.stability),
+            Some(now_secs),
+            Some(next_due),
+            review_count,
+            lapses,
+        );
+        let (live_r, health) = evaluate_retention(&updated_state, now_secs, &self.queue_policy);
+        Ok(RetentionReviewReceipt {
+            review_id,
+            item: RetentionItemView {
+                item_id: item_id.trim().to_owned(),
+                space,
+                title: row.title,
+                difficulty: Some(fsrs_out.state.difficulty),
+                stability_days: Some(fsrs_out.state.stability),
+                retrievability: live_r,
+                health: health_str(health).to_owned(),
+                review_count,
+                lapses,
+                last_review_at: Some(now_secs),
+                next_due_at: Some(next_due),
+            },
+            outcome: label.to_owned(),
+            rating: rating.to_string(),
+            elapsed_days,
+            retrievability_before: fsrs_out.retrievability_before,
+            next_interval_days: fsrs_out.next_interval_days,
+            stability_ratio: fsrs_out.stability_ratio,
+            reviewed_at: now_secs,
+        })
+    }
+
+    /// Lists revision history entries for one Space (optionally filtered by `fact_id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    pub fn revision_history(
+        &self,
+        space_opt: Option<&str>,
+        fact_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<RevisionHistoryEntry>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let limit_i64 = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
+        let mut out = Vec::new();
+        if let Some(fid) = fact_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self.conn.prepare(
+                "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+                        source, evidence, superseded_fact_ids_json, incumbent_fact_id,
+                        conflict_id, reason, at_secs
+                 FROM revision_history
+                 WHERE space = ?1 AND fact_id = ?2
+                 ORDER BY at_secs DESC, receipt_id DESC
+                 LIMIT ?3",
+            )?;
+            for row in stmt.query_map(params![space, fid, limit_i64], row_to_history)? {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+                        source, evidence, superseded_fact_ids_json, incumbent_fact_id,
+                        conflict_id, reason, at_secs
+                 FROM revision_history
+                 WHERE space = ?1
+                 ORDER BY at_secs DESC, receipt_id DESC
+                 LIMIT ?2",
+            )?;
+            for row in stmt.query_map(params![space, limit_i64], row_to_history)? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lists open belief conflicts inside one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or cognition/storage failure.
+    pub fn open_conflicts(
+        &self,
+        space_opt: Option<&str>,
+    ) -> Result<Vec<ConflictView>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        self.open_conflicts_for_space(&space)
+    }
+
+    /// Resolves an open belief conflict inside one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or invalid conflict ID.
+    pub fn resolve_conflict_at(
+        &mut self,
+        space_opt: Option<&str>,
+        conflict_id: &str,
+        winning_claim_id: &str,
+        note: Option<&str>,
+        now_secs: i64,
+    ) -> Result<RevisionHistoryEntry, MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        let mut cog = self.load_cognition(&space)?;
+        let (entry, winner_fid, loser_fids) =
+            cog.resolve_conflict(conflict_id, winning_claim_id, note, now_secs)?;
+        self.save_cognition(&space, &cog, now_secs)?;
+        self.insert_revision_history(&entry)?;
+
+        if let Some(winner) = &winner_fid {
+            self.conn.execute(
+                "UPDATE facts SET status = 'active', updated_at = ?1 WHERE space = ?2 AND id = ?3",
+                params![now_secs, space, winner],
+            )?;
+            if let Some(fact) = self.get_fact_raw(&space, winner)? {
+                self.upsert_fts_row(&fact)?;
+            }
+        }
+        for loser in &loser_fids {
+            self.conn.execute(
+                "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+                 WHERE space = ?3 AND id = ?4",
+                params![winner_fid, now_secs, space, loser],
+            )?;
+            self.delete_fts_row(&space, loser)?;
+        }
+        Ok(entry)
+    }
+
+    /// Retrieves a single fact inside one Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    pub fn get_fact(
+        &self,
+        space_opt: Option<&str>,
+        fact_id: &str,
+    ) -> Result<Option<FactRecord>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        self.get_fact_raw(&space, fact_id.trim())
+    }
+
+    // ---- internal helpers ----
+
+    fn ensure_space_row(&self, space: &str, now_secs: i64) -> Result<(), MemoryError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO spaces (space, created_at) VALUES (?1, ?2)",
+            params![space, now_secs],
+        )?;
+        Ok(())
+    }
+
+    fn next_fact_id(
+        &self,
+        space: &str,
+        category: &str,
+        title: &str,
+    ) -> Result<String, MemoryError> {
+        let base = format!(
+            "{}/{}/{}",
+            slugify(space),
+            slugify(category),
+            slugify(title)
+        );
+        let mut candidate = base.clone();
+        let mut suffix = 2_u32;
+        while self
+            .conn
+            .query_row(
+                "SELECT 1 FROM facts WHERE id = ?1",
+                [&candidate],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            candidate = format!("{base}-{suffix}");
+            suffix = suffix.saturating_add(1);
+        }
+        Ok(candidate)
+    }
+
+    fn load_cognition(&self, space: &str) -> Result<SpaceCognition, MemoryError> {
+        let row: Option<(String, String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT ground_json, revision_json, claim_to_fact_json, seq
+                 FROM cognition_snapshots WHERE space = ?1",
+                [space],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        match row {
+            Some((ground_json, revision_json, claim_to_fact_json, seq)) => {
+                SpaceCognition::from_snapshot(
+                    space,
+                    &SpaceCognitionSnapshot {
+                        ground_json,
+                        revision_json,
+                        claim_to_fact_json,
+                        seq: u64::try_from(seq).unwrap_or(0),
+                    },
+                )
+            }
+            None => Ok(SpaceCognition::empty(space)),
+        }
+    }
+
+    fn save_cognition(
+        &self,
+        space: &str,
+        cog: &SpaceCognition,
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        let snap = cog.to_snapshot()?;
+        self.conn.execute(
+            "INSERT INTO cognition_snapshots (space, ground_json, revision_json, claim_to_fact_json, seq, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(space) DO UPDATE SET
+                ground_json = excluded.ground_json,
+                revision_json = excluded.revision_json,
+                claim_to_fact_json = excluded.claim_to_fact_json,
+                seq = excluded.seq,
+                updated_at = excluded.updated_at",
+            params![
+                space,
+                snap.ground_json,
+                snap.revision_json,
+                snap.claim_to_fact_json,
+                i64::try_from(snap.seq).unwrap_or(i64::MAX),
+                now_secs
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn insert_revision_history(&self, entry: &RevisionHistoryEntry) -> Result<(), MemoryError> {
+        let superseded_json = serde_json::to_string(&entry.superseded_fact_ids)?;
+        self.conn.execute(
+            "INSERT INTO revision_history (
+                receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+                source, evidence, superseded_fact_ids_json, incumbent_fact_id,
+                conflict_id, reason, at_secs
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                entry.receipt_id,
+                entry.space,
+                entry.fact_id,
+                entry.claim_id,
+                entry.slot_key,
+                entry.outcome,
+                entry.authority,
+                entry.source,
+                entry.evidence,
+                superseded_json,
+                entry.incumbent_fact_id,
+                entry.conflict_id,
+                entry.reason,
+                entry.at_secs,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn upsert_fts_row(&self, fact: &FactRecord) -> Result<(), MemoryError> {
+        self.delete_fts_row(&fact.space, &fact.id)?;
+        let tags_text = fact.tags.join(" ");
+        self.conn.execute(
+            "INSERT INTO facts_fts (fact_id, space, title, subject, attribute, value, tags)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                fact.id,
+                fact.space,
+                fact.title,
+                fact.subject,
+                fact.attribute,
+                fact.value,
+                tags_text
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn delete_fts_row(&self, space: &str, fact_id: &str) -> Result<(), MemoryError> {
+        self.conn.execute(
+            "DELETE FROM facts_fts WHERE space = ?1 AND fact_id = ?2",
+            params![space, fact_id],
+        )?;
+        Ok(())
+    }
+
+    fn store_embedding(
+        &self,
+        fact_id: &str,
+        space: &str,
+        model: &str,
+        vec: &[f32],
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        let blob = encode_vector(vec);
+        let dims = i64::try_from(vec.len()).unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO fact_embeddings (fact_id, space, model, dims, vector_blob, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(fact_id) DO UPDATE SET
+                model = excluded.model,
+                dims = excluded.dims,
+                vector_blob = excluded.vector_blob,
+                updated_at = excluded.updated_at",
+            params![fact_id, space, model, dims, blob, now_secs],
+        )?;
+        Ok(())
+    }
+
+    fn embedding_search(
+        &self,
+        space: &str,
+        query_vec: &[f32],
+    ) -> Result<BTreeMap<String, f64>, MemoryError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")?;
+        let mut out = BTreeMap::new();
+        for row in stmt.query_map([space], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })? {
+            let (fact_id, blob) = row?;
+            if let Some(vec) = decode_vector(&blob) {
+                let sim = cosine_similarity(query_vec, &vec);
+                out.insert(fact_id, sim);
+            }
+        }
+        Ok(out)
+    }
+
+    fn lexical_search(
+        &self,
+        space: &str,
+        query: &str,
+        include_superseded: bool,
+    ) -> Result<BTreeMap<String, f64>, MemoryError> {
+        let mut out = BTreeMap::new();
+        let fts_expr = build_fts_query(query);
+        if let Some(expr) = fts_expr {
+            let mut stmt = self.conn.prepare(
+                "SELECT fact_id, bm25(facts_fts) AS rank
+                 FROM facts_fts
+                 WHERE facts_fts MATCH ?1 AND space = ?2
+                 ORDER BY rank ASC
+                 LIMIT 50",
+            )?;
+            let mut rows = stmt.query(params![expr, space])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let bm25_val: f64 = row.get(1)?;
+                // SQLite bm25() returns smaller/more-negative numbers for better matches.
+                let score = if bm25_val < 0.0 {
+                    let mag = (-bm25_val).max(0.0);
+                    (0.55 + 0.45 * (mag / (1.0 + mag))).clamp(0.55, 1.0)
+                } else {
+                    (1.0 / (1.0 + bm25_val.clamp(0.0, 100.0))).clamp(0.05, 1.0)
+                };
+                out.insert(id, score);
+            }
+        }
+
+        // Supplement with case-insensitive LIKE when FTS returns nothing or history is requested.
+        if (out.is_empty() || include_superseded) && !query.is_empty() {
+            let pat = format!("%{}%", query.to_ascii_lowercase());
+            let sql = if include_superseded {
+                "SELECT id FROM facts
+                 WHERE space = ?1 AND (
+                    lower(title) LIKE ?2 OR lower(subject) LIKE ?2 OR lower(attribute) LIKE ?2
+                    OR lower(value) LIKE ?2 OR lower(tags_json) LIKE ?2
+                 )
+                 LIMIT 50"
+            } else {
+                "SELECT id FROM facts
+                 WHERE space = ?1 AND status IN ('active', 'contested') AND (
+                    lower(title) LIKE ?2 OR lower(subject) LIKE ?2 OR lower(attribute) LIKE ?2
+                    OR lower(value) LIKE ?2 OR lower(tags_json) LIKE ?2
+                 )
+                 LIMIT 50"
+            };
+            let mut stmt = self.conn.prepare(sql)?;
+            for row in stmt.query_map(params![space, pat], |r| r.get::<_, String>(0))? {
+                let id = row?;
+                out.entry(id).or_insert(0.35);
+            }
+        }
+        Ok(out)
+    }
+
+    fn recent_fact_ids(
+        &self,
+        space: &str,
+        limit: usize,
+        include_superseded: bool,
+    ) -> Result<Vec<String>, MemoryError> {
+        let lim = i64::try_from(limit).unwrap_or(10);
+        let sql = if include_superseded {
+            "SELECT id FROM facts WHERE space = ?1 ORDER BY updated_at DESC, id ASC LIMIT ?2"
+        } else {
+            "SELECT id FROM facts WHERE space = ?1 AND status IN ('active', 'contested')
+             ORDER BY pinned DESC, updated_at DESC, id ASC LIMIT ?2"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut ids = Vec::new();
+        for row in stmt.query_map(params![space, lim], |r| r.get::<_, String>(0))? {
+            ids.push(row?);
+        }
+        Ok(ids)
+    }
+
+    fn sync_concept_for_fact(&self, fact: &FactRecord, now_secs: i64) -> Result<(), MemoryError> {
+        let topics_json = serde_json::to_string(&vec![fact.category.clone()])?;
+        let sources_json =
+            serde_json::to_string(&vec![format!("fact:{}", fact.id), fact.source.clone()])?;
+        self.conn.execute(
+            "INSERT INTO concepts (
+                space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
+                topics_json, sources_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?8)
+             ON CONFLICT(space, concept_id) DO UPDATE SET
+                fact_id = excluded.fact_id,
+                title = excluded.title,
+                intuition = excluded.intuition,
+                formal_anchor = excluded.formal_anchor,
+                topics_json = excluded.topics_json,
+                sources_json = excluded.sources_json,
+                updated_at = excluded.updated_at",
+            params![
+                fact.space,
+                fact.id,
+                fact.title,
+                fact.value,
+                fact.slot_key,
+                topics_json,
+                sources_json,
+                now_secs
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn ensure_concept_not_foreign(&self, space: &str, concept_id: &str) -> Result<(), MemoryError> {
+        let foreign: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT space FROM concepts WHERE concept_id = ?1 AND space != ?2 LIMIT 1",
+                params![concept_id, space],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(other) = foreign {
+            self.policy.assert_same_space(space, &other)?;
+        }
+        Ok(())
+    }
+
+    fn concept_exists(&self, space: &str, concept_id: &str) -> Result<bool, MemoryError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM concepts WHERE space = ?1 AND concept_id = ?2",
+                params![space, concept_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    fn ensure_concept_exists_or_create(
+        &self,
+        space: &str,
+        concept_id: &str,
+        title: &str,
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        if self.concept_exists(space, concept_id)? {
+            return Ok(());
+        }
+        let sources_json = serde_json::to_string(&vec![format!("concept:{concept_id}")])?;
+        self.conn.execute(
+            "INSERT INTO concepts (
+                space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
+                topics_json, sources_json, created_at, updated_at
+             ) VALUES (?1, ?2, NULL, ?3, ?3, NULL, NULL, '[]', ?4, ?5, ?5)",
+            params![space, concept_id, title, sources_json, now_secs],
+        )?;
+        let _ = self.ensure_initial_retention(space, concept_id, title, false, now_secs)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_edge_row(
+        &self,
+        space: &str,
+        from: &str,
+        to: &str,
+        kind: &str,
+        weight: f64,
+        rationale: Option<&str>,
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        self.conn.execute(
+            "INSERT INTO concept_edges (
+                space, from_concept_id, to_concept_id, link_kind, weight, rationale, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(space, from_concept_id, to_concept_id, link_kind) DO UPDATE SET
+                weight = excluded.weight,
+                rationale = excluded.rationale,
+                updated_at = excluded.updated_at",
+            params![space, from, to, kind, weight, rationale, now_secs],
+        )?;
+        Ok(())
+    }
+
+    fn ensure_initial_retention(
+        &self,
+        space: &str,
+        item_id: &str,
+        title: &str,
+        pinned: bool,
+        now_secs: i64,
+    ) -> Result<(Option<f64>, Option<f64>), MemoryError> {
+        if let Some(row) = self.load_retention_row(space, item_id)? {
+            let st = make_concept_state(
+                space,
+                item_id,
+                row.difficulty,
+                row.stability,
+                row.last_review_at,
+                row.next_due_at,
+                row.review_count,
+                row.lapses,
+            );
+            let (r, _) = evaluate_retention(&st, now_secs, &self.queue_policy);
+            return Ok((r, row.stability));
+        }
+
+        let out = initial_review(pinned, &self.params)?;
+        let next_due = now_secs.saturating_add(
+            #[allow(clippy::cast_possible_truncation)]
+            ((out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
+        );
+        self.conn.execute(
+            "INSERT INTO retention_states (
+                space, item_id, title, difficulty, stability, last_retrievability,
+                last_review_at, next_due_at, review_count, lapses, last_outcome, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 1.0, ?6, ?7, 1, 0, ?8, ?6)",
+            params![
+                space,
+                item_id,
+                title,
+                out.state.difficulty,
+                out.state.stability,
+                now_secs,
+                next_due,
+                if pinned { "easy" } else { "good" }
+            ],
+        )?;
+        Ok((Some(1.0), Some(out.state.stability)))
+    }
+
+    fn reinforce_item_internal(
+        &self,
+        space: &str,
+        item_id: &str,
+        title: &str,
+        outcome_label: &str,
+        now_secs: i64,
+    ) -> Result<(Option<f64>, Option<f64>), MemoryError> {
+        let Some(row) = self.load_retention_row(space, item_id)? else {
+            return self.ensure_initial_retention(space, item_id, title, false, now_secs);
+        };
+        let state = make_concept_state(
+            space,
+            item_id,
+            row.difficulty,
+            row.stability,
+            row.last_review_at,
+            row.next_due_at,
+            row.review_count,
+            row.lapses,
+        );
+        let (elapsed_days, out) = apply_review(
+            state.memory,
+            row.last_review_at,
+            opensecond_mnemonic::Rating::Good,
+            now_secs,
+            &self.params,
+        )?;
+        let next_due = now_secs.saturating_add(
+            #[allow(clippy::cast_possible_truncation)]
+            ((out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
+        );
+        let review_count = row.review_count.saturating_add(1);
+        self.conn.execute(
+            "UPDATE retention_states SET
+                title = ?1, difficulty = ?2, stability = ?3, last_retrievability = ?4,
+                last_review_at = ?5, next_due_at = ?6, review_count = ?7,
+                last_outcome = ?8, updated_at = ?5
+             WHERE space = ?9 AND item_id = ?10",
+            params![
+                title,
+                out.state.difficulty,
+                out.state.stability,
+                out.retrievability_before,
+                now_secs,
+                next_due,
+                review_count,
+                outcome_label,
+                space,
+                item_id,
+            ],
+        )?;
+        let review_id = format!("rrev-{outcome_label}-{now_secs}-{review_count}-{item_id}");
+        self.conn.execute(
+            "INSERT OR IGNORE INTO retention_reviews (
+                review_id, space, item_id, outcome, rating, elapsed_days,
+                retrievability_before, difficulty_after, stability_after,
+                scheduled_interval_days, note, reviewed_at
+             ) VALUES (?1, ?2, ?3, ?4, 'Good', ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
+            params![
+                review_id,
+                space,
+                item_id,
+                outcome_label,
+                elapsed_days,
+                out.retrievability_before,
+                out.state.difficulty,
+                out.state.stability,
+                out.next_interval_days,
+                now_secs,
+            ],
+        )?;
+        let updated = make_concept_state(
+            space,
+            item_id,
+            Some(out.state.difficulty),
+            Some(out.state.stability),
+            Some(now_secs),
+            Some(next_due),
+            review_count,
+            row.lapses,
+        );
+        let (r, _) = evaluate_retention(&updated, now_secs, &self.queue_policy);
+        Ok((r, Some(out.state.stability)))
+    }
+
+    fn load_retention_row(
+        &self,
+        space: &str,
+        item_id: &str,
+    ) -> Result<Option<RetentionRow>, MemoryError> {
+        self.conn
+            .query_row(
+                "SELECT item_id, title, difficulty, stability, last_review_at, next_due_at, review_count, lapses
+                 FROM retention_states WHERE space = ?1 AND item_id = ?2",
+                params![space, item_id],
+                |r| {
+                    Ok(RetentionRow {
+                        item_id: r.get(0)?,
+                        title: r.get(1)?,
+                        difficulty: r.get(2)?,
+                        stability: r.get(3)?,
+                        last_review_at: r.get(4)?,
+                        next_due_at: r.get(5)?,
+                        review_count: r.get(6)?,
+                        lapses: r.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(MemoryError::from)
+    }
+
+    fn load_retention_rows(
+        &self,
+        space: &str,
+    ) -> Result<BTreeMap<String, RetentionRow>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, title, difficulty, stability, last_review_at, next_due_at, review_count, lapses
+             FROM retention_states WHERE space = ?1",
+        )?;
+        let mut map = BTreeMap::new();
+        for row in stmt.query_map([space], |r| {
+            Ok(RetentionRow {
+                item_id: r.get(0)?,
+                title: r.get(1)?,
+                difficulty: r.get(2)?,
+                stability: r.get(3)?,
+                last_review_at: r.get(4)?,
+                next_due_at: r.get(5)?,
+                review_count: r.get(6)?,
+                lapses: r.get(7)?,
+            })
+        })? {
+            let item = row?;
+            map.insert(item.item_id.clone(), item);
+        }
+        Ok(map)
+    }
+
+    fn load_retention_states(
+        &self,
+        space: &str,
+    ) -> Result<BTreeMap<String, ConceptState>, MemoryError> {
+        let rows = self.load_retention_rows(space)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, row)| {
+                let st = make_concept_state(
+                    space,
+                    &id,
+                    row.difficulty,
+                    row.stability,
+                    row.last_review_at,
+                    row.next_due_at,
+                    row.review_count,
+                    row.lapses,
+                );
+                (id, st)
+            })
+            .collect())
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_lines)]
+    fn load_graph_parts(
+        &self,
+        space: &str,
+    ) -> Result<
+        (
+            Vec<Concept>,
+            Vec<ConceptLink>,
+            BTreeMap<(String, String, String), f64>,
+            BTreeMap<String, Option<String>>,
+            BTreeMap<(String, String, String), ConceptEdgeView>,
+        ),
+        MemoryError,
+    > {
+        let mut stmt = self.conn.prepare(
+            "SELECT concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
+                    topics_json, sources_json, created_at, updated_at
+             FROM concepts WHERE space = ?1 ORDER BY concept_id ASC",
+        )?;
+        let mut concepts = Vec::new();
+        let mut fact_links = BTreeMap::new();
+        for row in stmt.query_map([space], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+            ))
+        })? {
+            let (
+                id,
+                fact_id,
+                title,
+                intuition,
+                formal,
+                breaks,
+                topics_json,
+                sources_json,
+                created,
+                updated,
+            ) = row?;
+            let topics: Vec<String> = serde_json::from_str(&topics_json).unwrap_or_default();
+            let sources: Vec<String> = serde_json::from_str(&sources_json).unwrap_or_default();
+            let mut c = Concept::new(
+                id.as_str(),
+                space,
+                title,
+                intuition,
+                MnemonicTimestamp::from_unix_secs(created),
+            )
+            .with_topics(topics);
+            c.updated_at = MnemonicTimestamp::from_unix_secs(updated);
+            if let Some(anchor) = formal {
+                c = c.with_formal_anchor(anchor);
+            }
+            if let Some(b) = breaks {
+                c = c.with_where_it_breaks(b);
+            }
+            for s in sources {
+                c = c.with_source(SourceRef::new(s));
+            }
+            fact_links.insert(id, fact_id);
+            concepts.push(c);
+        }
+
+        let mut estmt = self.conn.prepare(
+            "SELECT from_concept_id, to_concept_id, link_kind, weight, rationale, created_at, updated_at
+             FROM concept_edges WHERE space = ?1 ORDER BY from_concept_id, to_concept_id, link_kind",
+        )?;
+        let mut links = Vec::new();
+        let mut weights = BTreeMap::new();
+        let mut edge_meta = BTreeMap::new();
+        for row in estmt.query_map([space], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+            ))
+        })? {
+            let (from, to, kind_raw, weight, rationale, created_at, updated_at) = row?;
+            let kind = parse_link_kind(&kind_raw)?;
+            let mut link = ConceptLink::new(
+                space,
+                from.as_str(),
+                to.as_str(),
+                kind,
+                MnemonicTimestamp::from_unix_secs(created_at),
+            );
+            if let Some(rat) = &rationale {
+                link = link.with_rationale(rat.as_str());
+            }
+            let key = (from.clone(), to.clone(), link_kind_str(kind).to_owned());
+            weights.insert(key.clone(), weight);
+            edge_meta.insert(
+                key,
+                ConceptEdgeView {
+                    space: space.to_owned(),
+                    from_concept_id: from,
+                    to_concept_id: to,
+                    kind: link_kind_str(kind).to_owned(),
+                    weight,
+                    rationale,
+                    created_at,
+                    updated_at,
+                },
+            );
+            links.push(link);
+        }
+        Ok((concepts, links, weights, fact_links, edge_meta))
+    }
+
+    fn get_fact_raw(&self, space: &str, fact_id: &str) -> Result<Option<FactRecord>, MemoryError> {
+        self.conn
+            .query_row(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                        evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                        valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+                 FROM facts WHERE space = ?1 AND id = ?2",
+                params![space, fact_id],
+                row_to_fact,
+            )
+            .optional()
+            .map_err(MemoryError::from)
+    }
+
+    fn list_active_facts(&self, space: &str) -> Result<Vec<FactRecord>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                    evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                    valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+             FROM facts WHERE space = ?1 AND status = 'active'
+             ORDER BY pinned DESC, updated_at DESC, id ASC",
+        )?;
+        let mut out = Vec::new();
+        for row in stmt.query_map([space], row_to_fact)? {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    fn count_facts(&self, space: &str, status: &str) -> Result<usize, MemoryError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = ?2",
+            params![space, status],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    fn count_lessons(&self, space: &str, status: &str) -> Result<usize, MemoryError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM lessons WHERE space = ?1 AND status = ?2",
+            params![space, status],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    fn open_conflicts_for_space(&self, space: &str) -> Result<Vec<ConflictView>, MemoryError> {
+        self.load_cognition(space)?.open_conflicts()
+    }
+
+    fn lesson_space(&self, lesson_id: i64) -> Result<String, MemoryError> {
+        self.conn
+            .query_row(
+                "SELECT space FROM lessons WHERE lesson_id = ?1",
+                [lesson_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| MemoryError::NotFound(format!("lesson #{lesson_id} not found")))
+    }
+
+    fn get_lesson(&self, space: &str, lesson_id: i64) -> Result<LessonRecord, MemoryError> {
+        self.conn
+            .query_row(
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                 FROM lessons WHERE space = ?1 AND lesson_id = ?2",
+                params![space, lesson_id],
+                row_to_lesson,
+            )
+            .optional()?
+            .ok_or_else(|| {
+                MemoryError::NotFound(format!("lesson #{lesson_id} not found in space '{space}'"))
+            })
+    }
+}
+
+struct RetentionRow {
+    item_id: String,
+    title: String,
+    difficulty: Option<f64>,
+    stability: Option<f64>,
+    last_review_at: Option<i64>,
+    next_due_at: Option<i64>,
+    review_count: u32,
+    lapses: u32,
+}
+
+fn row_to_fact(r: &rusqlite::Row<'_>) -> rusqlite::Result<FactRecord> {
+    let auth_raw: String = r.get(7)?;
+    let status_raw: String = r.get(13)?;
+    let pinned_int: i64 = r.get(15)?;
+    let tags_json: String = r.get(21)?;
+    Ok(FactRecord {
+        id: r.get(0)?,
+        space: r.get(1)?,
+        subject: r.get(2)?,
+        attribute: r.get(3)?,
+        value: r.get(4)?,
+        title: r.get(5)?,
+        category: r.get(6)?,
+        authority: auth_raw
+            .parse::<AuthorityTier>()
+            .unwrap_or(AuthorityTier::Owner),
+        source: r.get(8)?,
+        evidence: r.get(9)?,
+        slot_key: r.get(10)?,
+        entity_id: r.get(11)?,
+        claim_id: r.get(12)?,
+        status: status_raw
+            .parse::<FactStatus>()
+            .unwrap_or(FactStatus::Active),
+        superseded_by: r.get(14)?,
+        pinned: pinned_int != 0,
+        valid_from: r.get(16)?,
+        valid_until: r.get(17)?,
+        created_at: r.get(18)?,
+        updated_at: r.get(19)?,
+        last_recalled_at: r.get(20)?,
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+    })
+}
+
+fn row_to_lesson(r: &rusqlite::Row<'_>) -> rusqlite::Result<LessonRecord> {
+    let status_raw: String = r.get(5)?;
+    Ok(LessonRecord {
+        lesson_id: r.get(0)?,
+        space: r.get(1)?,
+        rule: r.get(2)?,
+        said: r.get(3)?,
+        wrong: r.get(4)?,
+        status: status_raw
+            .parse::<LessonStatus>()
+            .unwrap_or(LessonStatus::Trial),
+        source: r.get(6)?,
+        created_at: r.get(7)?,
+        updated_at: r.get(8)?,
+        promoted_at: r.get(9)?,
+        dropped_at: r.get(10)?,
+    })
+}
+
+fn row_to_history(r: &rusqlite::Row<'_>) -> rusqlite::Result<RevisionHistoryEntry> {
+    let superseded_json: String = r.get(9)?;
+    Ok(RevisionHistoryEntry {
+        receipt_id: r.get(0)?,
+        space: r.get(1)?,
+        fact_id: r.get(2)?,
+        claim_id: r.get(3)?,
+        slot_key: r.get(4)?,
+        outcome: r.get(5)?,
+        authority: r.get(6)?,
+        source: r.get(7)?,
+        evidence: r.get(8)?,
+        superseded_fact_ids: serde_json::from_str(&superseded_json).unwrap_or_default(),
+        incumbent_fact_id: r.get(10)?,
+        conflict_id: r.get(11)?,
+        reason: r.get(12)?,
+        at_secs: r.get(13)?,
+    })
+}
+
+fn build_fts_query(raw: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    for part in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
+        let clean = part.trim();
+        if clean.len() < 2 {
+            continue;
+        }
+        let lower = clean.to_ascii_lowercase();
+        let escaped = lower.replace('"', "\"\"");
+        terms.push(format!("\"{escaped}\"*"));
+        if terms.len() >= 16 {
+            break;
+        }
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" OR "))
+    }
+}
+
+fn embedding_text(fact: &FactRecord) -> String {
+    let tags = fact.tags.join(", ");
+    if tags.is_empty() {
+        format!("{} ({}): {}", fact.title, fact.subject, fact.value)
+    } else {
+        format!(
+            "{} ({}): {} [{}]",
+            fact.title, fact.subject, fact.value, tags
+        )
+    }
+}
+
+fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 36 {
+            break;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "item".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn short_title(value: &str) -> String {
+    let first_line = value.lines().next().unwrap_or(value).trim();
+    let mut chars = first_line.chars();
+    let snippet: String = chars.by_ref().take(48).collect();
+    if chars.next().is_some() {
+        format!("{snippet}...")
+    } else {
+        snippet
+    }
+}
+
+fn approx_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(4)
+}
+
+fn title_case(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}

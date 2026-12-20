@@ -1,0 +1,575 @@
+//! Integration tests for belief revision, Space isolation, concept graph, FSRS-5, lessons, and embeddings.
+
+use axum::routing::post;
+use axum::{Json, Router};
+use opensecond_memory::embed::EmbedConfig;
+use opensecond_memory::space::AccessPolicy;
+use opensecond_memory::store::MemoryEngine;
+use opensecond_memory::types::{
+    AuthorityTier, ForgetRequest, GraphLinkRequest, LessonStatus, LogLessonRequest, RecallRequest,
+    RememberLinkInput, RememberRequest,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::net::TcpListener;
+
+const DAY0: i64 = 1_765_000_000;
+const DAY: i64 = 86_400;
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn belief_supersession_entrenchment_and_conflict_resolution() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+
+    // 1. Initial owner belief.
+    let v1 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("checkout-api".to_owned()),
+                attribute: Some("cloud_provider".to_owned()),
+                value: "aws".to_owned(),
+                title: Some("Checkout Cloud".to_owned()),
+                source: Some("owner-note".to_owned()),
+                evidence: Some("Initial setup on AWS".to_owned()),
+                authority: Some(AuthorityTier::Owner),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    assert_eq!(v1.outcome, "expanded");
+
+    // 2. Lower-authority external claim is rejected by entrenchment and never enters active recall.
+    let ext = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("checkout-api".to_owned()),
+                attribute: Some("cloud_provider".to_owned()),
+                value: "azure".to_owned(),
+                title: Some("Checkout Cloud Rumor".to_owned()),
+                source: Some("external-rss".to_owned()),
+                authority: Some(AuthorityTier::External),
+                ..Default::default()
+            },
+            DAY0 + 10,
+        )
+        .unwrap();
+    assert_eq!(ext.outcome, "rejected_by_entrenchment");
+    assert_eq!(ext.incumbent_fact_id.as_deref(), Some(v1.fact.id.as_str()));
+
+    // 3. Subsequent owner update supersedes v1 automatically even on the same second.
+    let v2 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("checkout-api".to_owned()),
+                attribute: Some("cloud_provider".to_owned()),
+                value: "gcp".to_owned(),
+                title: Some("Checkout Cloud".to_owned()),
+                source: Some("owner-update".to_owned()),
+                evidence: Some("Migrated to GCP".to_owned()),
+                authority: Some(AuthorityTier::Owner),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    assert_eq!(v2.outcome, "superseded");
+    assert_eq!(v2.superseded_fact_ids, vec![v1.fact.id.clone()]);
+
+    let old = engine.get_fact(None, &v1.fact.id).unwrap().unwrap();
+    assert_eq!(old.status.as_str(), "superseded");
+    assert_eq!(old.superseded_by.as_deref(), Some(v2.fact.id.as_str()));
+
+    // Active recall returns only GCP, not AWS or Azure.
+    let active = engine
+        .recall_at(
+            RecallRequest {
+                query: "checkout cloud".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 20,
+            None,
+        )
+        .unwrap();
+    assert_eq!(active.hits.len(), 1);
+    assert_eq!(active.hits[0].fact.value, "gcp");
+
+    // Revision history records all transitions.
+    let history = engine.revision_history(None, None, 20).unwrap();
+    assert!(history.len() >= 3);
+    assert!(history.iter().any(|h| h.outcome == "superseded"));
+    assert!(
+        history
+            .iter()
+            .any(|h| h.outcome == "rejected_by_entrenchment")
+    );
+
+    // 4. Explicit equal valid_from opens a ConflictRecord and resolves cleanly.
+    let c1 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("billing-db".to_owned()),
+                attribute: Some("engine".to_owned()),
+                value: "postgres".to_owned(),
+                authority: Some(AuthorityTier::Assistant),
+                valid_from: Some(DAY0),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let c2 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("billing-db".to_owned()),
+                attribute: Some("engine".to_owned()),
+                value: "sqlite".to_owned(),
+                authority: Some(AuthorityTier::Assistant),
+                valid_from: Some(DAY0),
+                ..Default::default()
+            },
+            DAY0 + 5,
+        )
+        .unwrap();
+    assert_eq!(c2.outcome, "contested");
+    let conflict_id = c2.conflict_id.clone().unwrap();
+    let conflicts = engine.open_conflicts(None).unwrap();
+    assert_eq!(conflicts.len(), 1);
+
+    let resolved = engine
+        .resolve_conflict_at(
+            None,
+            &conflict_id,
+            &c2.claim_id,
+            Some("Verified SQLite"),
+            DAY0 + 10,
+        )
+        .unwrap();
+    assert_eq!(resolved.outcome, "conflict_resolved");
+    assert_eq!(engine.open_conflicts(None).unwrap(), Vec::new());
+    assert_eq!(
+        engine
+            .get_fact(None, &c1.fact.id)
+            .unwrap()
+            .unwrap()
+            .status
+            .as_str(),
+        "superseded"
+    );
+    assert_eq!(
+        engine
+            .get_fact(None, &c2.fact.id)
+            .unwrap()
+            .unwrap()
+            .status
+            .as_str(),
+        "active"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn strict_space_isolation_and_readonly_enforcement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("memory.db");
+
+    // Seed two separate Spaces using an unrestricted engine.
+    let acme_fact_id;
+    let personal_lesson_id;
+    {
+        let mut engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+        let p = engine
+            .remember_at(
+                RememberRequest {
+                    space: Some("personal".to_owned()),
+                    title: Some("Personal Secret".to_owned()),
+                    value: "prefers espresso in the morning".to_owned(),
+                    ..Default::default()
+                },
+                DAY0,
+            )
+            .unwrap();
+        let a = engine
+            .remember_at(
+                RememberRequest {
+                    space: Some("client:acme".to_owned()),
+                    title: Some("Acme VPC".to_owned()),
+                    value: "runs production inside us-east-1".to_owned(),
+                    ..Default::default()
+                },
+                DAY0,
+            )
+            .unwrap();
+        acme_fact_id = a.fact.id.clone();
+
+        personal_lesson_id = engine
+            .lesson_log_at(
+                LogLessonRequest {
+                    space: Some("personal".to_owned()),
+                    rule: "Keep answers concise".to_owned(),
+                    said: None,
+                    wrong: None,
+                    source: None,
+                    standing: false,
+                },
+                DAY0,
+            )
+            .unwrap()
+            .lesson_id;
+
+        // Cross-Space graph link must be rejected.
+        let cross_err = engine.graph_link_at(
+            GraphLinkRequest {
+                space: Some("personal".to_owned()),
+                from: p.fact.id.clone(),
+                to: a.fact.id.clone(),
+                kind: "requires".to_owned(),
+                weight: Some(1.0),
+                rationale: None,
+                from_title: None,
+                to_title: None,
+            },
+            DAY0,
+        );
+        assert!(cross_err.is_err());
+
+        // Cross-Space lesson promote must be rejected.
+        assert!(
+            engine
+                .lesson_promote_at(Some("client:acme"), personal_lesson_id, None, DAY0)
+                .is_err()
+        );
+
+        // Recall inside client:acme must not return personal memories.
+        let acme_hits = engine
+            .recall_at(
+                RecallRequest {
+                    space: Some("client:acme".to_owned()),
+                    query: "espresso".to_owned(),
+                    ..Default::default()
+                },
+                DAY0 + 1,
+                None,
+            )
+            .unwrap();
+        assert_eq!(acme_hits.hits, Vec::new());
+    }
+
+    // Reopen scoped to client:acme in readonly mode.
+    let policy = AccessPolicy::from_flags(&["client:acme".to_owned()], true).unwrap();
+    let mut ro = MemoryEngine::open(&db, policy, None).unwrap();
+
+    // Forbidden space refused on read/profile/recall.
+    assert!(
+        ro.profile_at(Some("personal"), 1000, true, true, DAY0)
+            .is_err()
+    );
+    assert!(
+        ro.recall_at(
+            RecallRequest {
+                space: Some("personal".to_owned()),
+                query: "espresso".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+            None,
+        )
+        .is_err()
+    );
+    // list_spaces omits disallowed Spaces completely.
+    let spaces = ro.list_spaces_at(DAY0).unwrap();
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(spaces[0].space, "client:acme");
+
+    // Readonly recall succeeds without reinforcing.
+    let recall = ro
+        .recall_at(
+            RecallRequest {
+                query: "production".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10 * DAY,
+            None,
+        )
+        .unwrap();
+    assert_eq!(recall.hits.len(), 1);
+    assert!(!recall.reinforced);
+
+    // Mutations are refused in readonly mode.
+    assert!(
+        ro.remember_at(
+            RememberRequest {
+                value: "should fail".to_owned(),
+                ..Default::default()
+            },
+            DAY0
+        )
+        .is_err()
+    );
+    assert!(
+        ro.forget_at(
+            ForgetRequest {
+                space: None,
+                fact_id: acme_fact_id,
+                reason: None
+            },
+            DAY0
+        )
+        .is_err()
+    );
+    assert!(
+        ro.lesson_log_at(
+            LogLessonRequest {
+                space: None,
+                rule: "nope".to_owned(),
+                said: None,
+                wrong: None,
+                source: None,
+                standing: false
+            },
+            DAY0
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn spreading_activation_surfaces_lexically_disjoint_neighbor_and_detects_cycles() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+    let b = engine
+        .remember_at(
+            RememberRequest {
+                title: Some("Idempotency Key".to_owned()),
+                value: "deduplicate downstream webhook retries".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let a = engine
+        .remember_at(
+            RememberRequest {
+                title: Some("Transactional Outbox".to_owned()),
+                value: "persist state and event row atomically".to_owned(),
+                links: vec![RememberLinkInput {
+                    to: b.fact.id.clone(),
+                    kind: "requires".to_owned(),
+                    weight: Some(1.6),
+                    rationale: Some("Outbox needs idempotent consumers".to_owned()),
+                }],
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "atomically outbox".to_owned(),
+                graph_hops: Some(1),
+                ..Default::default()
+            },
+            DAY0 + 1,
+            None,
+        )
+        .unwrap();
+    let neighbor_hit = resp
+        .hits
+        .iter()
+        .find(|h| h.fact.id == b.fact.id)
+        .expect("linked neighbor surfaced via spreading activation");
+    // BM25 norm (~0.5) * weight (1.6) * hop decay (0.55) > 0.35
+    assert!(
+        neighbor_hit.graph_activation > 0.35,
+        "graph_activation was {}",
+        neighbor_hit.graph_activation
+    );
+
+    // Adding reverse requires edge triggers cycle detection via opensecond-mnemonic.
+    engine
+        .graph_link_at(
+            GraphLinkRequest {
+                space: None,
+                from: b.fact.id.clone(),
+                to: a.fact.id,
+                kind: "requires".to_owned(),
+                weight: Some(1.0),
+                rationale: None,
+                from_title: None,
+                to_title: None,
+            },
+            DAY0 + 2,
+        )
+        .unwrap();
+    let graph = engine.graph_inspect_at(None, None, 2, DAY0 + 2).unwrap();
+    assert!(graph.has_prerequisite_cycle);
+}
+
+#[test]
+fn fsrs5_decay_reinforcement_and_manual_reviews() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+    let saved = engine
+        .remember_at(
+            RememberRequest {
+                title: Some("Deploy Runbook".to_owned()),
+                value: "drain canary traffic before rolling pods".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let initial_stability = saved.stability_days.unwrap();
+
+    // Advance 45 days: retrievability decays below 0.50 and health becomes due.
+    let day45 = DAY0 + 45 * DAY;
+    let stats_decayed = engine.stats_at(None, day45).unwrap();
+    assert_eq!(stats_decayed.health_due, 1);
+    let due_r = stats_decayed.due_queue[0].retrievability.unwrap();
+    assert!(due_r < 0.5, "expected decay below 0.5, got {due_r}");
+
+    // Recalling on day 45 reinforces stability and restores retrievability near 1.0.
+    let recalled = engine
+        .recall_at(
+            RecallRequest {
+                query: "canary runbook".to_owned(),
+                reinforce: Some(true),
+                ..Default::default()
+            },
+            day45,
+            None,
+        )
+        .unwrap();
+    assert!(recalled.reinforced);
+    assert!(recalled.hits[0].retrievability.unwrap() > 0.99);
+
+    let boosted = engine
+        .review_item_at(None, &saved.fact.id, "boost", Some("critical"), day45 + DAY)
+        .unwrap();
+    assert!(boosted.item.stability_days.unwrap() > initial_stability);
+
+    let lapsed = engine
+        .review_item_at(
+            None,
+            &saved.fact.id,
+            "again",
+            Some("forgot"),
+            day45 + 2 * DAY,
+        )
+        .unwrap();
+    assert_eq!(lapsed.item.lapses, 1);
+}
+
+#[test]
+fn lessons_log_surface_promote_and_drop() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+    let logged = engine
+        .lesson_log_at(
+            LogLessonRequest {
+                space: None,
+                rule: "Always run cargo fmt before committing".to_owned(),
+                said: Some("run fmt first".to_owned()),
+                wrong: Some("forgot rustfmt".to_owned()),
+                source: Some("test".to_owned()),
+                standing: false,
+            },
+            DAY0,
+        )
+        .unwrap();
+    assert_eq!(logged.status, LessonStatus::Trial);
+
+    let p1 = engine.profile_at(None, 1500, true, true, DAY0).unwrap();
+    assert_eq!(p1.trial_lessons, 1);
+    assert!(p1.markdown.contains("cargo fmt"));
+
+    let promoted = engine
+        .lesson_promote_at(None, logged.lesson_id, None, DAY0 + 10)
+        .unwrap();
+    assert_eq!(promoted.status, LessonStatus::Standing);
+
+    let p2 = engine
+        .profile_at(None, 1500, true, true, DAY0 + 10)
+        .unwrap();
+    assert_eq!(p2.standing_lessons, 1);
+    assert_eq!(p2.trial_lessons, 0);
+
+    let dropped = engine
+        .lesson_drop_at(None, logged.lesson_id, DAY0 + 20)
+        .unwrap();
+    assert_eq!(dropped.status, LessonStatus::Dropped);
+
+    let p3 = engine
+        .profile_at(None, 1500, true, true, DAY0 + 20)
+        .unwrap();
+    assert_eq!(p3.standing_lessons, 0);
+    assert!(!p3.markdown.contains("cargo fmt"));
+}
+
+#[tokio::test]
+async fn optional_local_http_embeddings_fuse_semantic_match() {
+    #[derive(Deserialize)]
+    struct Req {
+        input: String,
+    }
+
+    let app = Router::new().route(
+        "/v1/embeddings",
+        post(|Json(req): Json<Req>| async move {
+            let lower = req.input.to_ascii_lowercase();
+            // Map "espresso" and "coffee" to the same semantic axis [1, 0, 0].
+            let vec = if lower.contains("espresso") || lower.contains("caffeine") {
+                vec![1.0_f32, 0.0, 0.0]
+            } else {
+                vec![0.0_f32, 1.0, 0.0]
+            };
+            Json(json!({ "data": [{ "embedding": vec }] }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = EmbedConfig {
+        url: format!("http://{addr}/v1/embeddings"),
+        model: "mock-embed".to_owned(),
+        api_key: None,
+    };
+    let mut engine =
+        MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), Some(cfg)).unwrap();
+
+    let espresso = engine
+        .remember(RememberRequest {
+            title: Some("Morning Drink".to_owned()),
+            value: "drinks double espresso before standup".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(espresso.embedded);
+
+    let _other = engine
+        .remember(RememberRequest {
+            title: Some("Build Tool".to_owned()),
+            value: "uses cargo with rust 1.85".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Query with zero lexical overlap ("morning caffeine") -> semantic embedding finds espresso #1.
+    let resp = engine
+        .recall(RecallRequest {
+            query: "caffeine".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(resp.used_embeddings);
+    assert_eq!(resp.hits[0].fact.id, espresso.fact.id);
+    assert!(resp.hits[0].embedding_score.unwrap() > 0.99);
+
+    handle.abort();
+}

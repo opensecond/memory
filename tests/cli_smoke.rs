@@ -1,0 +1,136 @@
+//! End-to-end CLI smoke tests and setup snippet validation.
+
+use std::process::Command;
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_opensecond-memory");
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn cli_end_to_end_smoke_and_setup_snippets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cli.db");
+    let db_str = db.to_str().unwrap();
+
+    // --help
+    let help = Command::new(BIN).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let help_txt = String::from_utf8_lossy(&help.stdout);
+    assert!(help_txt.contains("opensecond-memory"));
+
+    // remember
+    let rem = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--space",
+            "personal",
+            "remember",
+            "prefers concise answers",
+            "--title",
+            "Response Style",
+            "--pinned",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rem.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rem.stderr)
+    );
+    let rem_json: Value = serde_json::from_slice(&rem.stdout).unwrap();
+    assert_eq!(rem_json["outcome"], "expanded");
+
+    // recall
+    let recall_out = Command::new(BIN)
+        .args([
+            "--db", db_str, "--space", "personal", "recall", "concise", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(recall_out.status.success());
+    let recall_json: Value = serde_json::from_slice(&recall_out.stdout).unwrap();
+    assert_eq!(recall_json["hits"].as_array().unwrap().len(), 1);
+
+    // profile
+    let prof = Command::new(BIN)
+        .args(["--db", db_str, "--space", "personal", "profile"])
+        .output()
+        .unwrap();
+    assert!(prof.status.success());
+    assert!(String::from_utf8_lossy(&prof.stdout).contains("concise answers"));
+
+    // spaces
+    let spaces = Command::new(BIN)
+        .args(["--db", db_str, "spaces", "--json"])
+        .output()
+        .unwrap();
+    assert!(spaces.status.success());
+    let sp_json: Value = serde_json::from_slice(&spaces.stdout).unwrap();
+    assert!(
+        sp_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["space"] == "personal")
+    );
+
+    // graph inspect
+    let graph = Command::new(BIN)
+        .args([
+            "--db", db_str, "--space", "personal", "graph", "inspect", "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(graph.status.success());
+
+    // lessons log + list
+    let log = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--space",
+            "personal",
+            "lessons",
+            "log",
+            "Run tests before pushing",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(log.status.success());
+
+    let stats = Command::new(BIN)
+        .args(["--db", db_str, "--space", "personal", "stats", "--json"])
+        .output()
+        .unwrap();
+    assert!(stats.status.success());
+    let stats_json: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(stats_json["active_facts"], 1);
+    assert_eq!(stats_json["trial_lessons"], 1);
+
+    // setup snippets for all 6 clients
+    for client in ["t3code", "claude", "cursor", "agy", "zed"] {
+        let out = Command::new(BIN)
+            .args(["setup", client, "--space", "personal", "--readonly"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "client {client} failed");
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(parsed.is_object());
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("--space"));
+        assert!(txt.contains("--readonly"));
+    }
+
+    let codex = Command::new(BIN)
+        .args(["setup", "codex", "--space", "personal", "--readonly"])
+        .output()
+        .unwrap();
+    assert!(codex.status.success());
+    let codex_txt = String::from_utf8_lossy(&codex.stdout);
+    assert!(codex_txt.contains("[mcp_servers.opensecond_memory]"));
+    assert!(codex_txt.contains("--readonly"));
+}

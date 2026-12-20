@@ -1,0 +1,2 @@
+# Product names and domain acronyms in doc comments.
+doc-valid-idents = ["OpenSecond", "SQLite", "FSRS", "BM25", "MCP", "JSON-RPC", ".."]
