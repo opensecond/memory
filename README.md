@@ -9,6 +9,26 @@ Drop it into **T3 Code**, **Claude Code**, **Cursor**, **Antigravity**, **Zed**,
 
 ---
 
+## Install with Your AI Agent (Copy & Paste)
+
+Paste this prompt into **Claude Code**, **Cursor**, **T3 Code**, **Antigravity**, **Codex**, **OpenCode**, **Windsurf**, **Zed**, **Cline**, or any other MCP-capable AI coding agent:
+
+```text
+Install and configure the `opensecond-memory` MCP server for me in this AI client:
+
+1. Detect my OS and install the prebuilt `opensecond-memory` binary:
+   - macOS / Linux: run `curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh` (or `brew install opensecond/tap/opensecond-memory` if Homebrew is preferred).
+   - Windows (PowerShell): run `irm https://raw.githubusercontent.com/opensecond/memory/main/install.ps1 | iex`.
+2. Verify the binary is runnable with `opensecond-memory --version`. If `opensecond-memory` is not on `PATH` yet in this shell, locate the installed binary (`~/.local/bin/opensecond-memory` on macOS/Linux or `%LOCALAPPDATA%\opensecond-memory\bin\opensecond-memory.exe` on Windows) and use that absolute path for all remaining steps and the MCP config.
+3. Detect which AI client/harness you are running inside, back up its existing MCP config file if present (e.g., `<config>.bak`), and merge the `opensecond-memory` stdio MCP entry (`mcp --space personal`) without overwriting any existing MCP servers (creating the config file if it does not exist yet):
+   - For built-in clients (`claude`, `cursor`, `t3code`, `agy`, `zed`, `codex`), run `opensecond-memory setup <client> --space personal` (add `--binary "<abs-path>"` if not on `PATH`) to get the exact entry format and target config path, then merge only the `opensecond-memory` server into that config.
+   - For any other MCP client (such as OpenCode, Windsurf, or Cline), add a standard stdio MCP server entry running `opensecond-memory` (or its absolute path) with args `["mcp", "--space", "personal"]` in that client's JSON or TOML config format.
+4. Verify the local store and MCP server work cleanly: run `opensecond-memory stats --space personal` (using the resolved binary path) and confirm `opensecond-memory mcp --space personal` responds cleanly to a JSON-RPC `initialize` request over stdio.
+5. Report back: the installed version and binary path, which config file you updated, the backup file you created (if any), and whether I need to restart or reload the client to pick up the new MCP tools.
+```
+
+---
+
 ## Architecture
 
 ```mermaid
