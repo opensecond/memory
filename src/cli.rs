@@ -361,6 +361,10 @@ pub struct SetupArgs {
     #[arg(long, default_value = "opensecond-memory")]
     pub binary: String,
 
+    /// Emit an `npx -y @opensecond/memory` command instead of a local binary path.
+    #[arg(long, conflicts_with = "http")]
+    pub npx: bool,
+
     /// Emit Streamable HTTP config targeting this URL instead of stdio.
     #[arg(long)]
     pub http: Option<String>,
@@ -378,6 +382,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             args.client,
             &SetupOptions {
                 binary: args.binary,
+                npx: args.npx,
                 db: cli.db.map(|p| p.display().to_string()),
                 spaces: cli.spaces,
                 readonly: cli.readonly,

@@ -1,0 +1,43 @@
+{
+  "name": "@opensecond/memory",
+  "version": "0.1.0",
+  "description": "Zero-install npx wrapper for opensecond-memory, a local-first AI agent memory and MCP server.",
+  "type": "module",
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opensecond/memory.git",
+    "directory": "npm/opensecond-memory"
+  },
+  "homepage": "https://github.com/opensecond/memory#readme",
+  "bugs": {
+    "url": "https://github.com/opensecond/memory/issues"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "opensecond-memory": "bin/opensecond-memory.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "mcp",
+    "memory",
+    "ai-agent",
+    "fsrs",
+    "sqlite",
+    "opensecond"
+  ]
+}

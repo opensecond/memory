@@ -69,27 +69,43 @@ All core grounding, belief-revision, concept-graph, FSRS-5, and Scope-isolation 
 
 ## 30-Second Quickstart
 
-### 1. Install
+### 1. Install (No Rust/Cargo Needed)
+
+**macOS / Linux (one-line installer):**
 
 ```bash
-cargo install --git https://github.com/opensecond/memory
+curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh
 ```
 
-Or build from a local checkout:
+Optional overrides: `OPENSECOND_MEMORY_VERSION=0.1.0` and `OPENSECOND_MEMORY_INSTALL_DIR=/usr/local/bin`.
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/opensecond/memory/main/install.ps1 | iex
+```
+
+**Homebrew (macOS & Linux):**
 
 ```bash
-git clone https://github.com/opensecond/memory
-cd memory
-cargo build --release --locked
-install -m 755 target/release/opensecond-memory ~/.local/bin/opensecond-memory
+brew install opensecond/tap/opensecond-memory
 ```
+
+**Zero-install with `npx` (Node >= 18):**
+
+```bash
+npx -y @opensecond/memory mcp --space personal
+```
+
+Generate a zero-install client snippet with `opensecond-memory setup t3code --npx --space personal`.
 
 ### 2. Generate Your Client Config
 
-Run `opensecond-memory setup <client>` (supports `--space`, `--readonly`, `--db`, `--embed-url`, `--http`):
+Run `opensecond-memory setup <client>` (supports `--npx`, `--space`, `--readonly`, `--db`, `--embed-url`, `--http`):
 
 ```bash
 opensecond-memory setup t3code --space personal
+opensecond-memory setup t3code --npx --space personal
 opensecond-memory setup claude --space personal
 opensecond-memory setup cursor --space personal
 opensecond-memory setup agy --space personal
@@ -263,6 +279,25 @@ opensecond-memory stats --review <item-id> --outcome boost
 | `OPENSECOND_MEMORY_EMBED_API_KEY` | *(none)* | Optional Bearer key for the embedding endpoint |
 
 Works 100% offline with zero external services when `OPENSECOND_MEMORY_EMBED_URL` is unset.
+
+---
+
+## Build from Source (Cargo Fallback)
+
+If you prefer compiling from source instead of using a prebuilt binary:
+
+```bash
+cargo install --git https://github.com/opensecond/memory
+```
+
+Or from a local checkout:
+
+```bash
+git clone https://github.com/opensecond/memory
+cd memory
+cargo build --release --locked
+install -m 755 target/release/opensecond-memory ~/.local/bin/opensecond-memory
+```
 
 ---
 

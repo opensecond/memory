@@ -25,3 +25,16 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --locked
       - run: cargo test --all-features --locked
+
+  installers-and-npm:
+    name: Installers, Scripts & npm Wrapper
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: sh -n install.sh
+      - run: bash -n install.sh
+      - run: python3 -m py_compile scripts/update-homebrew-formula.py
+      - run: node --test npm/opensecond-memory/test/*.test.mjs

@@ -133,4 +133,42 @@ fn cli_end_to_end_smoke_and_setup_snippets() {
     let codex_txt = String::from_utf8_lossy(&codex.stdout);
     assert!(codex_txt.contains("[mcp_servers.opensecond_memory]"));
     assert!(codex_txt.contains("--readonly"));
+
+    // setup --npx snippets for all 6 clients
+    let expected_npx_args: Value =
+        serde_json::json!(["-y", "@opensecond/memory", "mcp", "--space", "personal"]);
+    for client in ["t3code", "claude", "cursor", "agy"] {
+        let out = Command::new(BIN)
+            .args(["setup", client, "--npx", "--space", "personal"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "client {client} --npx failed");
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let entry = &parsed["mcpServers"]["opensecond-memory"];
+        assert_eq!(entry["command"], "npx");
+        assert_eq!(entry["args"], expected_npx_args);
+    }
+
+    let zed_npx = Command::new(BIN)
+        .args(["setup", "zed", "--npx", "--space", "personal"])
+        .output()
+        .unwrap();
+    assert!(zed_npx.status.success());
+    let zed_parsed: Value = serde_json::from_slice(&zed_npx.stdout).unwrap();
+    let zed_cmd = &zed_parsed["context_servers"]["opensecond-memory"]["command"];
+    assert_eq!(zed_cmd["path"], "npx");
+    assert_eq!(zed_cmd["args"], expected_npx_args);
+
+    let codex_npx = Command::new(BIN)
+        .args(["setup", "codex", "--npx", "--space", "personal"])
+        .output()
+        .unwrap();
+    assert!(codex_npx.status.success());
+    let codex_npx_txt = String::from_utf8_lossy(&codex_npx.stdout);
+    assert!(codex_npx_txt.contains("command = \"npx\""));
+    assert!(
+        codex_npx_txt.contains(
+            "args = [\"-y\", \"@opensecond/memory\", \"mcp\", \"--space\", \"personal\"]"
+        )
+    );
 }

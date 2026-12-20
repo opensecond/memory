@@ -1,0 +1,310 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (defaults to v<Cargo.toml version>)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate version metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          cargo_ver=$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              print(tomllib.load(f)["package"]["version"])
+          PY
+          )
+          npm_ver=$(python3 - <<'PY'
+          import json
+          with open("npm/opensecond-memory/package.json", "r", encoding="utf-8") as f:
+              print(json.load(f)["version"])
+          PY
+          )
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${INPUT_TAG:-v${cargo_ver}}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+
+          if ! printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release tag format: '$tag'"
+            exit 1
+          fi
+
+          version="${tag#v}"
+          if [ "$cargo_ver" != "$version" ]; then
+            echo "::error::Cargo.toml version ($cargo_ver) does not match tag version ($version)"
+            exit 1
+          fi
+          if [ "$npm_ver" != "$version" ]; then
+            echo "::error::npm/opensecond-memory/package.json version ($npm_ver) does not match tag version ($version)"
+            exit 1
+          fi
+
+          is_prerelease=false
+          case "$version" in
+            *-*) is_prerelease=true ;;
+          esac
+
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "is_prerelease=$is_prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Prepared release tag=$tag version=$version prerelease=$is_prerelease"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            ext: tar.gz
+            cross: false
+          - target: x86_64-apple-darwin
+            os: macos-15
+            ext: tar.gz
+            cross: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            ext: tar.gz
+            cross: false
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04
+            ext: tar.gz
+            cross: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+            ext: zip
+            cross: false
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      EXT: ${{ matrix.ext }}
+      CROSS: ${{ matrix.cross }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux arm64 cross-compilation toolchain
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/opensecond-memory --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            flags="$flags -C target-feature=+crt-static"
+          fi
+          export RUSTFLAGS="$flags"
+
+          if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          fi
+
+          cargo build --release --locked --target "$TARGET"
+
+      - name: Verify built binary
+        shell: bash
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=".exe"
+          fi
+          bin="target/${TARGET}/release/opensecond-memory${exe}"
+          test -f "$bin"
+
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            info=$(file "$bin")
+            echo "$info"
+            case "$TARGET" in
+              aarch64-* ) echo "$info" | grep -Eqi 'aarch64|arm64' ;;
+              x86_64-*  ) echo "$info" | grep -Eqi 'x86-64|x86_64' ;;
+            esac
+          fi
+
+          if [ "$CROSS" = "true" ]; then
+            echo "::notice::Cross-compiled target $TARGET; skipping native execution check."
+            exit 0
+          fi
+
+          if [ "$TARGET" = "x86_64-apple-darwin" ] && [ "$(uname -m)" = "arm64" ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::notice::Rosetta unavailable on this runner; skipping x86_64 execution check."
+            exit 0
+          fi
+
+          out=$("$bin" --version)
+          echo "$out"
+          printf '%s\n' "$out" | grep -qF "$VERSION"
+
+      - name: Package Unix archive
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          stem="opensecond-memory-${TAG}-${TARGET}"
+          mkdir -p "dist/${stem}"
+          cp "target/${TARGET}/release/opensecond-memory" "dist/${stem}/opensecond-memory"
+          chmod 755 "dist/${stem}/opensecond-memory"
+          cp LICENSE-MIT LICENSE-APACHE README.md "dist/${stem}/"
+          tar -C dist -czf "dist/${stem}.tar.gz" "$stem"
+          rm -rf "dist/${stem}"
+          ls -lh dist/
+
+      - name: Package Windows archive
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          $stem = "opensecond-memory-$env:TAG-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "dist/$stem" | Out-Null
+          Copy-Item "target/$env:TARGET/release/opensecond-memory.exe" "dist/$stem/opensecond-memory.exe"
+          Copy-Item "LICENSE-MIT", "LICENSE-APACHE", "README.md" "dist/$stem/"
+          Compress-Archive -Path "dist/$stem" -DestinationPath "dist/$stem.zip" -Force
+          Remove-Item -Recurse -Force "dist/$stem"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add installers and generate SHA256SUMS.txt
+        run: |
+          cp install.sh install.ps1 dist/
+          cd dist
+          LC_ALL=C sha256sum opensecond-memory-*.tar.gz opensecond-memory-*.zip install.sh install.ps1 | sort -k2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          echo "=== SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: opensecond-memory ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: dist/*
+          fail_on_unmatched_files: true
+
+  publish-npm:
+    name: Publish @opensecond/memory to npm
+    needs: [prepare, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check npm token availability
+        id: check
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::npm publish credentials are not configured; skipping @opensecond/memory publish."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v5
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify npm package version and tests
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm_ver=$(node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync("npm/opensecond-memory/package.json", "utf8")).version);')
+          if [ "$npm_ver" != "$VERSION" ]; then
+            echo "::error::npm package version ($npm_ver) does not match release version ($VERSION)"
+            exit 1
+          fi
+          node --test npm/opensecond-memory/test/*.test.mjs
+
+      - name: Publish @opensecond/memory
+        if: steps.check.outputs.enabled == 'true'
+        working-directory: npm/opensecond-memory
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public

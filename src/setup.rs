@@ -25,6 +25,8 @@ pub enum SetupClient {
 pub struct SetupOptions {
     /// Binary path or command name (defaults to `"opensecond-memory"`).
     pub binary: String,
+    /// Emit an `npx -y @opensecond/memory` command instead of a local binary path.
+    pub npx: bool,
     /// Optional explicit SQLite database path (`--db`).
     pub db: Option<String>,
     /// Optional allowlisted Spaces (`--space`).
@@ -73,11 +75,18 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
 /// Generates a ready-to-paste MCP configuration snippet for `client`.
 #[allow(clippy::too_many_lines)]
 pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
-    let args = build_mcp_args(opts);
-    let binary = if opts.binary.trim().is_empty() {
-        "opensecond-memory"
+    let mcp_args = build_mcp_args(opts);
+    let (command, args) = if opts.npx {
+        let mut npx_args = vec!["-y".to_owned(), "@opensecond/memory".to_owned()];
+        npx_args.extend(mcp_args);
+        ("npx", npx_args)
     } else {
-        opts.binary.trim()
+        let binary = if opts.binary.trim().is_empty() {
+            "opensecond-memory"
+        } else {
+            opts.binary.trim()
+        };
+        (binary, mcp_args)
     };
     let http_url = opts
         .http_url
@@ -88,7 +97,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
     match client {
         SetupClient::T3code => {
             let entry = http_url.map_or_else(
-                || json!({ "command": binary, "args": args }),
+                || json!({ "command": command, "args": args }),
                 |url| {
                     json!({
                         "url": url,
@@ -106,7 +115,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         }
         SetupClient::Claude => {
             let entry = http_url.map_or_else(
-                || json!({ "type": "stdio", "command": binary, "args": args }),
+                || json!({ "type": "stdio", "command": command, "args": args }),
                 |url| {
                     json!({
                         "type": "http",
@@ -123,7 +132,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
             } else {
                 format!(
                     "Or run: claude mcp add opensecond-memory -- {} {}",
-                    binary,
+                    command,
                     args.join(" ")
                 )
             };
@@ -134,7 +143,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         }
         SetupClient::Cursor => {
             let entry = http_url.map_or_else(
-                || json!({ "command": binary, "args": args }),
+                || json!({ "command": command, "args": args }),
                 |url| {
                     json!({
                         "url": url,
@@ -152,7 +161,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         }
         SetupClient::Agy => {
             let entry = http_url.map_or_else(
-                || json!({ "command": binary, "args": args }),
+                || json!({ "command": command, "args": args }),
                 |url| {
                     json!({
                         "serverUrl": url,
@@ -173,7 +182,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                 || {
                     json!({
                         "command": {
-                            "path": binary,
+                            "path": command,
                             "args": args
                         }
                     })
@@ -201,7 +210,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                         args.iter().map(|a| format!("\"{}\"", escape_toml(a))).collect();
                     format!(
                         "[mcp_servers.opensecond_memory]\ncommand = \"{}\"\nargs = [{}]\n",
-                        escape_toml(binary),
+                        escape_toml(command),
                         quoted_args.join(", ")
                     )
                 },
@@ -236,6 +245,7 @@ mod tests {
     fn setup_snippets_include_space_and_readonly() {
         let opts = SetupOptions {
             binary: "opensecond-memory".to_owned(),
+            npx: false,
             db: None,
             spaces: vec!["personal".to_owned(), "repo:demo".to_owned()],
             readonly: true,
@@ -262,5 +272,50 @@ mod tests {
         assert!(codex.snippet.contains("[mcp_servers.opensecond_memory]"));
         assert!(codex.snippet.contains("--readonly"));
         assert!(codex.snippet.contains("repo:demo"));
+    }
+
+    #[test]
+    fn setup_npx_snippets_use_npx_wrapper() {
+        let opts = SetupOptions {
+            binary: "opensecond-memory".to_owned(),
+            npx: true,
+            db: None,
+            spaces: vec!["personal".to_owned()],
+            readonly: false,
+            embed_url: None,
+            http_url: None,
+        };
+        let expected_args = json!(["-y", "@opensecond/memory", "mcp", "--space", "personal"]);
+        for client in [
+            SetupClient::T3code,
+            SetupClient::Claude,
+            SetupClient::Cursor,
+            SetupClient::Agy,
+        ] {
+            let out = render_setup(client, &opts);
+            let parsed: Value = serde_json::from_str(&out.snippet).unwrap();
+            let entry = &parsed["mcpServers"]["opensecond-memory"];
+            assert_eq!(entry["command"], "npx");
+            assert_eq!(entry["args"], expected_args);
+        }
+
+        let claude = render_setup(SetupClient::Claude, &opts);
+        assert!(
+            claude
+                .hint
+                .contains("claude mcp add opensecond-memory -- npx -y @opensecond/memory mcp")
+        );
+
+        let zed = render_setup(SetupClient::Zed, &opts);
+        let zed_parsed: Value = serde_json::from_str(&zed.snippet).unwrap();
+        let zed_cmd = &zed_parsed["context_servers"]["opensecond-memory"]["command"];
+        assert_eq!(zed_cmd["path"], "npx");
+        assert_eq!(zed_cmd["args"], expected_args);
+
+        let codex = render_setup(SetupClient::Codex, &opts);
+        assert!(codex.snippet.contains("command = \"npx\""));
+        assert!(codex.snippet.contains(
+            "args = [\"-y\", \"@opensecond/memory\", \"mcp\", \"--space\", \"personal\"]"
+        ));
     }
 }
