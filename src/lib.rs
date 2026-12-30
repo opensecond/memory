@@ -8,6 +8,7 @@ pub mod embed;
 pub mod error;
 pub mod mcp;
 pub mod mnemonic;
+pub mod pipeline;
 pub mod schema;
 pub mod setup;
 pub mod space;
@@ -17,5 +18,6 @@ pub mod types;
 
 pub use error::MemoryError;
 pub use mcp::{McpOutcome, McpServer};
+pub use pipeline::{MemoryPipeline, PipelineManifest, context::ModuleMode};
 pub use space::AccessPolicy;
 pub use store::MemoryEngine;

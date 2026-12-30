@@ -1,0 +1,465 @@
+//! Plug-and-play modular memory pipeline orchestrating write-time [`IngestStage`]s and
+//! read-time [`Retriever`]s, [`FusionPolicy`], [`Reranker`], and [`AbstentionGate`].
+//!
+//! # Architecture
+//!
+//! ```text
+//! WRITE PATH:  Fact ──▶ Core SQLite + Scope + Tombstones ──▶ [ IngestStage plugins ]
+//!
+//! READ PATH:   Query ──▶ [ Primary Retrievers ] ──▶ [ Expansion Retrievers ]
+//!                    ──▶ [ FusionPolicy ] ──▶ [ Reranker ] ──▶ [ AbstentionGate ] ──▶ Hits
+//! ```
+//!
+//! Every subsystem supports per-module [`ModuleMode`] (`Off | Shadow | Active`) rollout
+//! control and mandatory `on_forget` tombstone broadcasting so new memory subsystems
+//! (entity-graph extractors, auto-linkers, living persona compilers, cross-encoder rerankers,
+//! calibrated abstention gates) plug in cleanly without modifying core storage, CLI, or MCP.
+
+pub mod abstention;
+pub mod context;
+pub mod fusion;
+pub mod ingest;
+pub mod rerank;
+pub mod retrievers;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::MemoryError;
+pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
+pub use crate::pipeline::context::{
+    AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
+    RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView,
+};
+pub use crate::pipeline::fusion::{AdaptiveHybridFusion, FusionPolicy, WeightedRrfFusion};
+pub use crate::pipeline::ingest::IngestStage;
+pub use crate::pipeline::rerank::{PassThroughReranker, Reranker};
+pub use crate::pipeline::retrievers::{
+    ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
+};
+use crate::types::RecallHit;
+
+const MAX_EXPANSION_SEEDS: usize = 8;
+
+/// Public descriptor for one registered pipeline plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDescriptor {
+    /// Stable plugin identifier.
+    pub id: String,
+    /// Human-readable description of what this plugin does.
+    pub description: String,
+    /// Active rollout mode (`off`, `shadow`, `active`).
+    pub mode: ModuleMode,
+}
+
+/// Serializable snapshot of every active subsystem currently plugged into a [`MemoryPipeline`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelineManifest {
+    /// Registered write-time ingest/forget lifecycle plugins.
+    pub ingest_stages: Vec<PluginDescriptor>,
+    /// Registered Stage-1 primary retrievers.
+    pub primary_retrievers: Vec<PluginDescriptor>,
+    /// Registered Stage-1b expansion retrievers (e.g. graph spreading activation).
+    pub expansion_retrievers: Vec<PluginDescriptor>,
+    /// Active rank/score fusion policy.
+    pub fusion: PluginDescriptor,
+    /// Active Stage-2 reranker.
+    pub reranker: PluginDescriptor,
+    /// Active final-stage abstention gate.
+    pub abstention_gate: PluginDescriptor,
+}
+
+/// Result returned by [`MemoryPipeline::execute_recall`].
+#[derive(Debug, Clone)]
+pub struct PipelineRecallOutcome {
+    /// Final ranked recall hits (empty if the abstention gate abstained).
+    pub hits: Vec<RecallHit>,
+    /// `true` if any active retriever evaluated dense embeddings.
+    pub used_embeddings: bool,
+    /// `Some(reason)` when the active [`AbstentionGate`] explicitly abstained.
+    pub abstained_reason: Option<String>,
+    /// Telemetry collected from any subsystems running in [`ModuleMode::Shadow`].
+    pub shadow_observations: Vec<ShadowObservation>,
+}
+
+/// Composable, plug-and-play memory pipeline hosted by [`crate::store::MemoryEngine`].
+#[derive(Debug, Clone)]
+pub struct MemoryPipeline {
+    ingest_stages: Vec<Arc<dyn IngestStage>>,
+    retrievers: Vec<Arc<dyn Retriever>>,
+    fusion: Arc<dyn FusionPolicy>,
+    reranker: Arc<dyn Reranker>,
+    abstention_gate: Arc<dyn AbstentionGate>,
+    modes: BTreeMap<String, ModuleMode>,
+}
+
+impl Default for MemoryPipeline {
+    fn default() -> Self {
+        Self::default_standard()
+    }
+}
+
+impl MemoryPipeline {
+    /// Builds the standard built-in pipeline:
+    /// `Fts5Retriever` + `VectorRetriever` + `ConceptGraphRetriever` ->
+    /// `AdaptiveHybridFusion` -> `PassThroughReranker` -> `PassThroughGate`.
+    pub fn default_standard() -> Self {
+        Self {
+            ingest_stages: Vec::new(),
+            retrievers: vec![
+                Arc::new(Fts5Retriever),
+                Arc::new(VectorRetriever::default()),
+                Arc::new(ConceptGraphRetriever::default()),
+            ],
+            fusion: Arc::new(AdaptiveHybridFusion::default()),
+            reranker: Arc::new(PassThroughReranker),
+            abstention_gate: Arc::new(PassThroughGate),
+            modes: BTreeMap::new(),
+        }
+    }
+
+    /// Builds an empty pipeline with no retrievers (useful for clean custom assembly).
+    pub fn empty() -> Self {
+        Self {
+            ingest_stages: Vec::new(),
+            retrievers: Vec::new(),
+            fusion: Arc::new(AdaptiveHybridFusion::default()),
+            reranker: Arc::new(PassThroughReranker),
+            abstention_gate: Arc::new(PassThroughGate),
+            modes: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the active [`ModuleMode`] for `module_id` (defaults to [`ModuleMode::Active`]).
+    pub fn mode(&self, module_id: &str) -> ModuleMode {
+        self.modes
+            .get(module_id)
+            .copied()
+            .unwrap_or(ModuleMode::Active)
+    }
+
+    /// Sets the rollout [`ModuleMode`] (`Off | Shadow | Active`) for any subsystem by ID.
+    pub fn set_mode(&mut self, module_id: impl Into<String>, mode: ModuleMode) {
+        self.modes.insert(module_id.into(), mode);
+    }
+
+    /// Sets the rollout [`ModuleMode`] for any subsystem by ID (builder style).
+    #[must_use]
+    pub fn with_mode(mut self, module_id: impl Into<String>, mode: ModuleMode) -> Self {
+        self.set_mode(module_id, mode);
+        self
+    }
+
+    /// Registers a write-time [`IngestStage`] plugin (builder style).
+    #[must_use]
+    pub fn with_ingest_stage(mut self, stage: Arc<dyn IngestStage>) -> Self {
+        self.add_ingest_stage(stage);
+        self
+    }
+
+    /// Registers a write-time [`IngestStage`] plugin (replaces any existing stage with the same ID).
+    pub fn add_ingest_stage(&mut self, stage: Arc<dyn IngestStage>) {
+        self.ingest_stages.retain(|s| s.id() != stage.id());
+        self.ingest_stages.push(stage);
+    }
+
+    /// Removes a write-time [`IngestStage`] plugin by ID. Returns `true` if removed.
+    pub fn remove_ingest_stage(&mut self, id: &str) -> bool {
+        let before = self.ingest_stages.len();
+        self.ingest_stages.retain(|s| s.id() != id);
+        self.ingest_stages.len() < before
+    }
+
+    /// Registers a read-time [`Retriever`] plugin (builder style).
+    #[must_use]
+    pub fn with_retriever(mut self, retriever: Arc<dyn Retriever>) -> Self {
+        self.add_retriever(retriever);
+        self
+    }
+
+    /// Registers a read-time [`Retriever`] plugin (replaces any existing retriever with the same ID).
+    pub fn add_retriever(&mut self, retriever: Arc<dyn Retriever>) {
+        self.retrievers.retain(|r| r.id() != retriever.id());
+        self.retrievers.push(retriever);
+    }
+
+    /// Removes a read-time [`Retriever`] plugin by ID (useful for ablations). Returns `true` if removed.
+    pub fn remove_retriever(&mut self, id: &str) -> bool {
+        let before = self.retrievers.len();
+        self.retrievers.retain(|r| r.id() != id);
+        self.retrievers.len() < before
+    }
+
+    /// Replaces the active [`FusionPolicy`] (builder style).
+    #[must_use]
+    pub fn with_fusion(mut self, fusion: Arc<dyn FusionPolicy>) -> Self {
+        self.fusion = fusion;
+        self
+    }
+
+    /// Replaces the active [`FusionPolicy`].
+    pub fn set_fusion(&mut self, fusion: Arc<dyn FusionPolicy>) {
+        self.fusion = fusion;
+    }
+
+    /// Replaces the active Stage-2 [`Reranker`] (builder style).
+    #[must_use]
+    pub fn with_reranker(mut self, reranker: Arc<dyn Reranker>) -> Self {
+        self.reranker = reranker;
+        self
+    }
+
+    /// Replaces the active Stage-2 [`Reranker`].
+    pub fn set_reranker(&mut self, reranker: Arc<dyn Reranker>) {
+        self.reranker = reranker;
+    }
+
+    /// Replaces the active [`AbstentionGate`] (builder style).
+    #[must_use]
+    pub fn with_abstention_gate(mut self, gate: Arc<dyn AbstentionGate>) -> Self {
+        self.abstention_gate = gate;
+        self
+    }
+
+    /// Replaces the active [`AbstentionGate`].
+    pub fn set_abstention_gate(&mut self, gate: Arc<dyn AbstentionGate>) {
+        self.abstention_gate = gate;
+    }
+
+    /// Returns a serializable [`PipelineManifest`] listing every registered subsystem and its mode.
+    pub fn manifest(&self) -> PipelineManifest {
+        let ingest_stages = self
+            .ingest_stages
+            .iter()
+            .map(|s| PluginDescriptor {
+                id: s.id().to_owned(),
+                description: s.description().to_owned(),
+                mode: self.mode(s.id()),
+            })
+            .collect();
+        let primary_retrievers = self
+            .retrievers
+            .iter()
+            .filter(|r| r.stage() == RetrieverStage::Primary)
+            .map(|r| PluginDescriptor {
+                id: r.id().to_owned(),
+                description: r.description().to_owned(),
+                mode: self.mode(r.id()),
+            })
+            .collect();
+        let expansion_retrievers = self
+            .retrievers
+            .iter()
+            .filter(|r| r.stage() == RetrieverStage::Expansion)
+            .map(|r| PluginDescriptor {
+                id: r.id().to_owned(),
+                description: r.description().to_owned(),
+                mode: self.mode(r.id()),
+            })
+            .collect();
+        PipelineManifest {
+            ingest_stages,
+            primary_retrievers,
+            expansion_retrievers,
+            fusion: PluginDescriptor {
+                id: self.fusion.id().to_owned(),
+                description: self.fusion.description().to_owned(),
+                mode: ModuleMode::Active,
+            },
+            reranker: PluginDescriptor {
+                id: self.reranker.id().to_owned(),
+                description: self.reranker.description().to_owned(),
+                mode: self.mode(self.reranker.id()),
+            },
+            abstention_gate: PluginDescriptor {
+                id: self.abstention_gate.id().to_owned(),
+                description: self.abstention_gate.description().to_owned(),
+                mode: self.mode(self.abstention_gate.id()),
+            },
+        }
+    }
+
+    /// Broadcasts a committed remember/reinforce event to every non-`Off` [`IngestStage`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates the first [`MemoryError`] returned by any registered stage.
+    pub fn notify_remember(&self, event: &IngestEvent<'_>) -> Result<(), MemoryError> {
+        for stage in &self.ingest_stages {
+            if self.mode(stage.id()) == ModuleMode::Off {
+                continue;
+            }
+            stage.on_remember(event)?;
+        }
+        Ok(())
+    }
+
+    /// Broadcasts a tombstone retraction event to EVERY registered [`IngestStage`] regardless
+    /// of rollout mode so forgotten memories can never remain cached in dormant subsystems.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the first [`MemoryError`] returned by any registered stage.
+    pub fn notify_forget(&self, event: &ForgetEvent<'_>) -> Result<(), MemoryError> {
+        for stage in &self.ingest_stages {
+            stage.on_forget(event)?;
+        }
+        Ok(())
+    }
+
+    /// Executes the full read-path pipeline:
+    /// Primary Retrievers -> Expansion Retrievers -> Fusion -> Reranker -> Truncate -> `AbstentionGate`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any [`MemoryError`] raised by an active or shadowed subsystem.
+    #[allow(clippy::too_many_lines)]
+    pub fn execute_recall(
+        &self,
+        ctx: &RecallContext<'_>,
+        store: &dyn StoreView,
+    ) -> Result<PipelineRecallOutcome, MemoryError> {
+        let mut outputs: Vec<RetrieverOutput> = Vec::with_capacity(self.retrievers.len());
+        let mut shadow_observations: Vec<ShadowObservation> = Vec::new();
+        let mut used_embeddings = false;
+
+        // 1. Primary candidate generation.
+        for retriever in self
+            .retrievers
+            .iter()
+            .filter(|r| r.stage() == RetrieverStage::Primary)
+        {
+            match self.mode(retriever.id()) {
+                ModuleMode::Off => {}
+                ModuleMode::Shadow => {
+                    let out = retriever.retrieve(ctx, store, &[])?;
+                    shadow_observations.push(ShadowObservation {
+                        module_id: retriever.id().to_owned(),
+                        slot: "primary_retriever".to_owned(),
+                        item_count: out.candidates.len(),
+                        note: None,
+                    });
+                }
+                ModuleMode::Active => {
+                    let out = retriever.retrieve(ctx, store, &[])?;
+                    if out.used_embeddings {
+                        used_embeddings = true;
+                    }
+                    outputs.push(out);
+                }
+            }
+        }
+
+        // 2. Build top primary seed scores for Expansion retrievers (e.g. graph spreading).
+        let seeds = compute_expansion_seeds(&outputs);
+
+        // 3. Expansion retrievers (e.g. concept-graph spreading activation).
+        for retriever in self
+            .retrievers
+            .iter()
+            .filter(|r| r.stage() == RetrieverStage::Expansion)
+        {
+            match self.mode(retriever.id()) {
+                ModuleMode::Off => {}
+                ModuleMode::Shadow => {
+                    let out = retriever.retrieve(ctx, store, &seeds)?;
+                    shadow_observations.push(ShadowObservation {
+                        module_id: retriever.id().to_owned(),
+                        slot: "expansion_retriever".to_owned(),
+                        item_count: out.candidates.len(),
+                        note: None,
+                    });
+                }
+                ModuleMode::Active => {
+                    let out = retriever.retrieve(ctx, store, &seeds)?;
+                    if out.used_embeddings {
+                        used_embeddings = true;
+                    }
+                    outputs.push(out);
+                }
+            }
+        }
+
+        // 4. Fuse multi-retriever candidates with FSRS-5 retention.
+        let fused = self.fusion.fuse(ctx, store, &outputs)?;
+
+        // 5. Stage-2 reranking.
+        let mut reranked = match self.mode(self.reranker.id()) {
+            ModuleMode::Off => fused,
+            ModuleMode::Shadow => {
+                let shadow_hits = self.reranker.rerank(ctx, fused.clone())?;
+                shadow_observations.push(ShadowObservation {
+                    module_id: self.reranker.id().to_owned(),
+                    slot: "reranker".to_owned(),
+                    item_count: shadow_hits.len(),
+                    note: shadow_hits.first().map(|h| format!("top={}", h.fact.id)),
+                });
+                fused
+            }
+            ModuleMode::Active => self.reranker.rerank(ctx, fused)?,
+        };
+        reranked.truncate(ctx.limit);
+
+        // 6. Final-stage abstention gate.
+        match self.mode(self.abstention_gate.id()) {
+            ModuleMode::Off => Ok(PipelineRecallOutcome {
+                hits: reranked,
+                used_embeddings,
+                abstained_reason: None,
+                shadow_observations,
+            }),
+            ModuleMode::Shadow => {
+                let decision = self.abstention_gate.evaluate(ctx, reranked.clone())?;
+                let note = match &decision {
+                    AbstentionDecision::Accept(h) => Some(format!("accept({})", h.len())),
+                    AbstentionDecision::Abstain { reason } => Some(format!("abstain: {reason}")),
+                };
+                shadow_observations.push(ShadowObservation {
+                    module_id: self.abstention_gate.id().to_owned(),
+                    slot: "abstention_gate".to_owned(),
+                    item_count: reranked.len(),
+                    note,
+                });
+                Ok(PipelineRecallOutcome {
+                    hits: reranked,
+                    used_embeddings,
+                    abstained_reason: None,
+                    shadow_observations,
+                })
+            }
+            ModuleMode::Active => match self.abstention_gate.evaluate(ctx, reranked)? {
+                AbstentionDecision::Accept(hits) => Ok(PipelineRecallOutcome {
+                    hits,
+                    used_embeddings,
+                    abstained_reason: None,
+                    shadow_observations,
+                }),
+                AbstentionDecision::Abstain { reason } => Ok(PipelineRecallOutcome {
+                    hits: Vec::new(),
+                    used_embeddings,
+                    abstained_reason: Some(reason),
+                    shadow_observations,
+                }),
+            },
+        }
+    }
+}
+
+fn compute_expansion_seeds(outputs: &[RetrieverOutput]) -> Vec<(String, f64)> {
+    let mut seed_map: BTreeMap<String, f64> = BTreeMap::new();
+    for out in outputs {
+        for cand in &out.candidates {
+            if cand.signal == SignalKind::Semantic && cand.score < 0.40 {
+                continue;
+            }
+            let entry = seed_map.entry(cand.fact_id.clone()).or_insert(0.0);
+            *entry = (*entry + cand.score.max(0.0)).min(1.5);
+        }
+    }
+    let mut seeds: Vec<(String, f64)> = seed_map.into_iter().collect();
+    seeds.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    seeds.truncate(MAX_EXPANSION_SEEDS);
+    seeds
+}

@@ -1,13 +1,27 @@
 //! Integration tests for belief revision, Space isolation, concept graph, FSRS-5, lessons, and embeddings.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
 use axum::routing::post;
 use axum::{Json, Router};
 use opensecond_memory::embed::EmbedConfig;
+use opensecond_memory::error::MemoryError;
+use opensecond_memory::pipeline::ModuleMode;
+use opensecond_memory::pipeline::abstention::ThresholdAbstentionGate;
+use opensecond_memory::pipeline::context::{
+    Candidate, ForgetEvent, IngestEvent, RecallContext, RetrieverOutput, RetrieverStage,
+    SignalKind, StoreView,
+};
+use opensecond_memory::pipeline::fusion::WeightedRrfFusion;
+use opensecond_memory::pipeline::ingest::IngestStage;
+use opensecond_memory::pipeline::rerank::Reranker;
+use opensecond_memory::pipeline::retrievers::Retriever;
 use opensecond_memory::space::AccessPolicy;
 use opensecond_memory::store::MemoryEngine;
 use opensecond_memory::types::{
-    AuthorityTier, ForgetRequest, GraphLinkRequest, LessonStatus, LogLessonRequest, RecallRequest,
-    RememberLinkInput, RememberRequest,
+    AuthorityTier, ForgetRequest, GraphLinkRequest, LessonStatus, LogLessonRequest, RecallHit,
+    RecallRequest, RememberLinkInput, RememberRequest,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -685,4 +699,274 @@ fn long_natural_language_query_filters_stopwords_and_ranks_exact_needle_first() 
         top.fact.id, needle.fact.id,
         "exact older needle must rank #1 despite stopwords and recency"
     );
+}
+
+/// Example custom plug-and-play vertical subsystem implementing BOTH `IngestStage` and `Retriever`.
+#[derive(Debug, Default)]
+struct AliasIndexSubsystem {
+    /// Maps `(space, alias_trigger)` -> `fact_id`.
+    index: RwLock<BTreeMap<(String, String), String>>,
+}
+
+impl IngestStage for AliasIndexSubsystem {
+    fn id(&self) -> &'static str {
+        "alias_index"
+    }
+
+    fn description(&self) -> &'static str {
+        "Custom alias trigger subsystem for plug-and-play integration test"
+    }
+
+    fn on_remember(&self, event: &IngestEvent<'_>) -> Result<(), MemoryError> {
+        if event.fact.value.contains("peanut") {
+            self.index.write().unwrap().insert(
+                (event.space.to_owned(), "allergy".to_owned()),
+                event.fact.id.clone(),
+            );
+        }
+        Ok(())
+    }
+
+    fn on_forget(&self, event: &ForgetEvent<'_>) -> Result<(), MemoryError> {
+        self.index
+            .write()
+            .unwrap()
+            .retain(|(sp, _), fid| !(sp == event.space && fid == event.fact_id));
+        Ok(())
+    }
+}
+
+impl Retriever for AliasIndexSubsystem {
+    fn id(&self) -> &'static str {
+        "alias_index"
+    }
+
+    fn description(&self) -> &'static str {
+        "Retrieves facts matching custom alias triggers"
+    }
+
+    fn stage(&self) -> RetrieverStage {
+        RetrieverStage::Primary
+    }
+
+    fn signal(&self) -> SignalKind {
+        SignalKind::Custom
+    }
+
+    fn retrieve(
+        &self,
+        ctx: &RecallContext<'_>,
+        _store: &dyn StoreView,
+        _seeds: &[(String, f64)],
+    ) -> Result<RetrieverOutput, MemoryError> {
+        let mut candidates = Vec::new();
+        let guard = self.index.read().unwrap();
+        let q = ctx.query.to_ascii_lowercase();
+        for ((sp, trigger), fid) in guard.iter() {
+            if sp == ctx.space && q.contains(trigger.as_str()) {
+                candidates.push(Candidate {
+                    fact_id: fid.clone(),
+                    score: 0.95,
+                    raw_score: Some(0.95),
+                    signal: SignalKind::Custom,
+                });
+            }
+        }
+        Ok(RetrieverOutput {
+            retriever_id: Retriever::id(self).to_owned(),
+            signal: SignalKind::Custom,
+            candidates,
+            used_embeddings: false,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct BoostPreferredReranker {
+    preferred_substr: String,
+}
+
+impl Reranker for BoostPreferredReranker {
+    fn id(&self) -> &'static str {
+        "boost_preferred"
+    }
+
+    fn description(&self) -> &'static str {
+        "Promotes hits containing a configured substring to rank #1"
+    }
+
+    fn rerank(
+        &self,
+        _ctx: &RecallContext<'_>,
+        mut hits: Vec<RecallHit>,
+    ) -> Result<Vec<RecallHit>, MemoryError> {
+        for hit in &mut hits {
+            if hit.fact.value.contains(&self.preferred_substr) {
+                hit.score += 5.0;
+            }
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(hits)
+    }
+}
+
+#[test]
+fn plug_and_play_custom_subsystem_supports_modes_and_mandatory_forget_scrubbing() {
+    let sub = Arc::new(AliasIndexSubsystem::default());
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_ingest_stage(Arc::clone(&sub) as Arc<dyn IngestStage>)
+        .with_retriever(Arc::clone(&sub) as Arc<dyn Retriever>);
+
+    let manifest = engine.pipeline_manifest();
+    assert!(manifest.ingest_stages.iter().any(|d| d.id == "alias_index"));
+    assert!(
+        manifest
+            .primary_retrievers
+            .iter()
+            .any(|d| d.id == "alias_index")
+    );
+
+    let saved = engine
+        .remember_at(
+            RememberRequest {
+                title: Some("Food Note".to_owned()),
+                value: "Strictly avoid peanut oil in all meals".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+
+    // 1. Active mode: query "allergy" has zero FTS overlap with "peanut oil", yet custom plugin finds it.
+    let active = engine
+        .recall_at(
+            RecallRequest {
+                query: "allergy".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10,
+            None,
+        )
+        .unwrap();
+    assert_eq!(active.hits.len(), 1);
+    assert_eq!(active.hits[0].fact.id, saved.fact.id);
+
+    // 2. Shadow mode: runs and records telemetry without injecting hits into live results.
+    engine.set_module_mode("alias_index", ModuleMode::Shadow);
+    let (shadow_resp, shadow_out) = engine
+        .recall_at_with_outcome(
+            RecallRequest {
+                query: "allergy".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 20,
+            None,
+        )
+        .unwrap();
+    assert_eq!(shadow_resp.hits, Vec::new());
+    assert_eq!(shadow_out.shadow_observations.len(), 1);
+    assert_eq!(shadow_out.shadow_observations[0].module_id, "alias_index");
+    assert_eq!(shadow_out.shadow_observations[0].item_count, 1);
+
+    // 3. Off mode: completely skipped (zero shadow observations), yet forget STILL scrubs it!
+    engine.set_module_mode("alias_index", ModuleMode::Off);
+    let (_off_resp, off_out) = engine
+        .recall_at_with_outcome(
+            RecallRequest {
+                query: "allergy".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 30,
+            None,
+        )
+        .unwrap();
+    assert_eq!(off_out.shadow_observations, Vec::new());
+
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: None,
+                fact_id: saved.fact.id,
+                reason: Some("user asked to forget".to_owned()),
+            },
+            DAY0 + 40,
+        )
+        .unwrap();
+
+    // Turning the plugin back Active after forget must yield zero leaked hits.
+    engine.set_module_mode("alias_index", ModuleMode::Active);
+    let after_forget = engine
+        .recall_at(
+            RecallRequest {
+                query: "allergy".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 50,
+            None,
+        )
+        .unwrap();
+    assert_eq!(after_forget.hits, Vec::new());
+}
+
+#[test]
+fn plug_and_play_reranker_fusion_and_threshold_abstention_gate() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_fusion(Arc::new(
+            WeightedRrfFusion::default().with_weight("fts5", 1.2),
+        ))
+        .with_reranker(Arc::new(BoostPreferredReranker {
+            preferred_substr: "Svelte".to_owned(),
+        }))
+        .with_abstention_gate(Arc::new(ThresholdAbstentionGate::new(0.01, 0.5, 0.45)));
+
+    let _react = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("ui-old".to_owned()),
+                value: "Frontend framework notes: React components and frontend hooks".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let svelte = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("ui-new".to_owned()),
+                value: "Frontend framework: Svelte".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10,
+        )
+        .unwrap();
+
+    // Stage-2 reranker promotes Svelte to #1 even though React had more term matches.
+    let (resp, outcome) = engine
+        .recall_at_with_outcome(
+            RecallRequest {
+                query: "frontend framework".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 20,
+            None,
+        )
+        .unwrap();
+    assert!(outcome.abstained_reason.is_none());
+    assert_eq!(resp.hits[0].fact.id, svelte.fact.id);
+
+    // Unrelated query with low content-term coverage triggers clean abstention.
+    let (abs_resp, abs_outcome) = engine
+        .recall_at_with_outcome(
+            RecallRequest {
+                query: "frontend astrophysics telescope submarine".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 30,
+            None,
+        )
+        .unwrap();
+    assert_eq!(abs_resp.hits, Vec::new());
+    assert!(abs_outcome.abstained_reason.is_some());
 }

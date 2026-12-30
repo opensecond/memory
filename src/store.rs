@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opensecond_mnemonic::{
@@ -20,14 +21,21 @@ use crate::mnemonic::{
     apply_review, build_graph_view, evaluate_retention, health_str, initial_review, link_kind_str,
     make_concept_state, parse_link_kind, parse_review_outcome, spreading_activation,
 };
+use crate::pipeline::abstention::AbstentionGate;
+use crate::pipeline::context::{ForgetEvent, IngestEvent, ModuleMode, RecallContext, StoreView};
+use crate::pipeline::fusion::FusionPolicy;
+use crate::pipeline::ingest::IngestStage;
+use crate::pipeline::rerank::Reranker;
+use crate::pipeline::retrievers::Retriever;
+use crate::pipeline::{MemoryPipeline, PipelineManifest, PipelineRecallOutcome};
 use crate::schema::init_connection;
 use crate::space::AccessPolicy;
 use crate::types::{
     AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, FactStatus,
     ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
-    LessonRecord, LessonStatus, LogLessonRequest, MemoryStats, ProfileView, RecallHit,
-    RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
-    RetentionReviewReceipt, RevisionHistoryEntry, SpaceSummary,
+    LessonRecord, LessonStatus, LogLessonRequest, MemoryStats, ProfileView, RecallRequest,
+    RecallResponse, RememberReceipt, RememberRequest, RetentionItemView, RetentionReviewReceipt,
+    RevisionHistoryEntry, SpaceSummary,
 };
 
 const MAX_AUTO_REINFORCE: usize = 5;
@@ -40,7 +48,8 @@ pub fn now_unix_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Core local-first memory engine backed by SQLite WAL + FTS5.
+/// Core local-first memory engine backed by SQLite WAL + FTS5 and a plug-and-play
+/// [`MemoryPipeline`].
 #[derive(Debug)]
 pub struct MemoryEngine {
     conn: Connection,
@@ -52,6 +61,7 @@ pub struct MemoryEngine {
     cognition_cache: RefCell<BTreeMap<String, SpaceCognition>>,
     dirty_cognition: RefCell<BTreeMap<String, i64>>,
     deferred_cognition_flush: bool,
+    pipeline: MemoryPipeline,
 }
 
 impl Drop for MemoryEngine {
@@ -90,6 +100,7 @@ impl MemoryEngine {
             cognition_cache: RefCell::new(BTreeMap::new()),
             dirty_cognition: RefCell::new(BTreeMap::new()),
             deferred_cognition_flush: false,
+            pipeline: MemoryPipeline::default_standard(),
         })
     }
 
@@ -115,7 +126,77 @@ impl MemoryEngine {
             cognition_cache: RefCell::new(BTreeMap::new()),
             dirty_cognition: RefCell::new(BTreeMap::new()),
             deferred_cognition_flush: true,
+            pipeline: MemoryPipeline::default_standard(),
         })
+    }
+
+    /// Borrows the active plug-and-play [`MemoryPipeline`].
+    pub const fn pipeline(&self) -> &MemoryPipeline {
+        &self.pipeline
+    }
+
+    /// Mutably borrows the active [`MemoryPipeline`] for runtime plugin registration or mode toggling.
+    pub fn pipeline_mut(&mut self) -> &mut MemoryPipeline {
+        &mut self.pipeline
+    }
+
+    /// Returns a serializable [`PipelineManifest`] describing every active subsystem and its mode.
+    pub fn pipeline_manifest(&self) -> PipelineManifest {
+        self.pipeline.manifest()
+    }
+
+    /// Replaces the entire [`MemoryPipeline`] (builder style).
+    #[must_use]
+    pub fn with_pipeline(mut self, pipeline: MemoryPipeline) -> Self {
+        self.pipeline = pipeline;
+        self
+    }
+
+    /// Registers a write-time [`IngestStage`] subsystem (builder style).
+    #[must_use]
+    pub fn with_ingest_stage(mut self, stage: Arc<dyn IngestStage>) -> Self {
+        self.pipeline.add_ingest_stage(stage);
+        self
+    }
+
+    /// Registers a read-time [`Retriever`] subsystem (builder style).
+    #[must_use]
+    pub fn with_retriever(mut self, retriever: Arc<dyn Retriever>) -> Self {
+        self.pipeline.add_retriever(retriever);
+        self
+    }
+
+    /// Removes a read-time [`Retriever`] subsystem by ID (builder style; useful for ablations).
+    #[must_use]
+    pub fn without_retriever(mut self, retriever_id: &str) -> Self {
+        let _ = self.pipeline.remove_retriever(retriever_id);
+        self
+    }
+
+    /// Replaces the active [`FusionPolicy`] (builder style).
+    #[must_use]
+    pub fn with_fusion(mut self, fusion: Arc<dyn FusionPolicy>) -> Self {
+        self.pipeline.set_fusion(fusion);
+        self
+    }
+
+    /// Replaces the active Stage-2 [`Reranker`] (builder style).
+    #[must_use]
+    pub fn with_reranker(mut self, reranker: Arc<dyn Reranker>) -> Self {
+        self.pipeline.set_reranker(reranker);
+        self
+    }
+
+    /// Replaces the active final-stage [`AbstentionGate`] (builder style).
+    #[must_use]
+    pub fn with_abstention_gate(mut self, gate: Arc<dyn AbstentionGate>) -> Self {
+        self.pipeline.set_abstention_gate(gate);
+        self
+    }
+
+    /// Sets the rollout [`ModuleMode`] (`Off | Shadow | Active`) for any subsystem by ID.
+    pub fn set_module_mode(&mut self, module_id: impl Into<String>, mode: ModuleMode) {
+        self.pipeline.set_mode(module_id, mode);
     }
 
     /// Controls whether per-Space cognition snapshots are flushed to SQLite immediately on every
@@ -319,6 +400,13 @@ impl MemoryEngine {
                 "reinforce",
                 now_secs,
             )?;
+            self.pipeline.notify_remember(&IngestEvent {
+                space: &space,
+                fact: &existing,
+                outcome: &belief.outcome,
+                superseded_fact_ids: &[],
+                now_secs,
+            })?;
             return Ok(RememberReceipt {
                 fact: existing,
                 outcome: belief.outcome,
@@ -444,6 +532,14 @@ impl MemoryEngine {
                 (None, None)
             };
 
+        self.pipeline.notify_remember(&IngestEvent {
+            space: &space,
+            fact: &fact,
+            outcome: &belief.outcome,
+            superseded_fact_ids: &belief.superseded_fact_ids,
+            now_secs,
+        })?;
+
         Ok(RememberReceipt {
             fact,
             outcome: belief.outcome,
@@ -485,124 +581,58 @@ impl MemoryEngine {
 
     /// Deterministic hybrid recall executed at `now_secs` with optional precomputed query vector.
     ///
+    /// Delegates candidate generation, graph expansion, fusion, Stage-2 reranking, and abstention
+    /// gating to the registered plug-and-play [`MemoryPipeline`].
+    ///
     /// # Errors
     ///
     /// Returns [`MemoryError`] on forbidden Space or storage failure.
-    #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+    #[allow(clippy::needless_pass_by_value)]
     pub fn recall_at(
         &mut self,
         req: RecallRequest,
         now_secs: i64,
         query_embedding: Option<&[f32]>,
     ) -> Result<RecallResponse, MemoryError> {
+        let (resp, _outcome) = self.recall_at_with_outcome(req, now_secs, query_embedding)?;
+        Ok(resp)
+    }
+
+    /// Executes deterministic recall and also returns the raw [`PipelineRecallOutcome`]
+    /// (including `abstained_reason` and any `ModuleMode::Shadow` telemetry observations).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn recall_at_with_outcome(
+        &mut self,
+        req: RecallRequest,
+        now_secs: i64,
+        query_embedding: Option<&[f32]>,
+    ) -> Result<(RecallResponse, PipelineRecallOutcome), MemoryError> {
         let space = self.policy.resolve_space(req.space.as_deref())?;
         let limit = req.limit.unwrap_or(10).clamp(1, 50);
         let hops = req.graph_hops.unwrap_or(1).clamp(0, 3);
         let query = req.query.trim().to_owned();
 
-        let lexical_scores = self.lexical_search(&space, &query, req.include_superseded)?;
-        let (embedding_scores, used_embeddings) = if let Some(qvec) = query_embedding {
-            let scores = self.embedding_search(&space, qvec)?;
-            let used = !scores.is_empty();
-            (scores, used)
-        } else {
-            (BTreeMap::new(), false)
+        let ctx = RecallContext {
+            space: &space,
+            query: &query,
+            query_embedding,
+            limit,
+            graph_hops: hops,
+            include_superseded: req.include_superseded,
+            now_secs,
         };
-
-        let mut candidate_ids: BTreeSet<String> = BTreeSet::new();
-        for id in lexical_scores.keys() {
-            candidate_ids.insert(id.clone());
-        }
-        for (id, score) in &embedding_scores {
-            if *score >= 0.40 {
-                candidate_ids.insert(id.clone());
-            }
-        }
-
-        // Seed spreading activation from top lexical + embedding matches.
-        let mut seed_scores: Vec<(String, f64)> = candidate_ids
-            .iter()
-            .map(|id| {
-                let lex = lexical_scores.get(id).copied().unwrap_or(0.0);
-                let emb = embedding_scores.get(id).copied().unwrap_or(0.0).max(0.0);
-                (id.clone(), (lex + emb).min(1.5))
-            })
-            .collect();
-        seed_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-        seed_scores.truncate(8);
-
-        let graph_boosts = if hops > 0 && !seed_scores.is_empty() {
-            let (concepts, links, weights, _fact_links, _edge_meta) =
-                self.load_graph_parts(&space)?;
-            spreading_activation(&concepts, &links, &weights, &seed_scores, hops)
-        } else {
-            BTreeMap::new()
-        };
-
-        for (id, boost) in &graph_boosts {
-            if *boost > 0.05 {
-                candidate_ids.insert(id.clone());
-            }
-        }
-
-        // If query is empty, list most recent active facts in this Space.
-        if query.is_empty() && candidate_ids.is_empty() {
-            for id in self.recent_fact_ids(&space, limit, req.include_superseded)? {
-                candidate_ids.insert(id);
-            }
-        }
-
-        let retention_map = self.load_retention_states(&space)?;
-        let mut hits = Vec::new();
-        for id in candidate_ids {
-            let Some(fact) = self.get_fact_raw(&space, &id)? else {
-                continue;
-            };
-            if !req.include_superseded
-                && !matches!(fact.status, FactStatus::Active | FactStatus::Contested)
-            {
-                continue;
-            }
-            let lex = lexical_scores.get(&id).copied().unwrap_or(0.0);
-            let emb = embedding_scores.get(&id).copied();
-            let graph_act = graph_boosts.get(&id).copied().unwrap_or(0.0);
-            let (r, health) = retention_map
-                .get(&id)
-                .map_or((None, opensecond_mnemonic::ConceptHealth::New), |st| {
-                    evaluate_retention(st, now_secs, &self.queue_policy)
-                });
-            let retention_weight = 0.88 + 0.12 * r.unwrap_or(0.8);
-            let emb_contrib =
-                emb.unwrap_or(0.0).max(0.0) * if used_embeddings { 1.05 } else { 0.0 };
-            let base = lex * 1.0
-                + emb_contrib
-                + graph_act * 0.75
-                + if query.is_empty() { 0.1 } else { 0.0 };
-            let pin_bonus = if fact.pinned { 0.1 } else { 0.0 };
-            let score = (base + pin_bonus) * retention_weight;
-            hits.push(RecallHit {
-                fact,
-                score,
-                lexical_score: lex,
-                graph_activation: graph_act,
-                embedding_score: emb,
-                retrievability: r,
-                health: health_str(health).to_owned(),
-            });
-        }
-
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| b.fact.updated_at.cmp(&a.fact.updated_at))
-                .then_with(|| a.fact.id.cmp(&b.fact.id))
-        });
-        hits.truncate(limit);
+        let view = EngineStoreView::new(self);
+        let mut outcome = self.pipeline.execute_recall(&ctx, &view)?;
+        drop(view);
 
         let should_reinforce = !self.policy.is_readonly() && req.reinforce.unwrap_or(true);
         let mut reinforced = false;
         if should_reinforce {
-            for hit in hits.iter_mut().take(MAX_AUTO_REINFORCE) {
+            for hit in outcome.hits.iter_mut().take(MAX_AUTO_REINFORCE) {
                 if hit.fact.status == FactStatus::Active {
                     let (new_r, _) = self.reinforce_item_internal(
                         &space,
@@ -622,13 +652,14 @@ impl MemoryEngine {
             }
         }
 
-        Ok(RecallResponse {
+        let resp = RecallResponse {
             space,
             query,
-            hits,
+            hits: outcome.hits.clone(),
             reinforced,
-            used_embeddings,
-        })
+            used_embeddings: outcome.used_embeddings,
+        };
+        Ok((resp, outcome))
     }
 
     /// Retracts (forgets) a fact from a Space, keeping a tombstone audit entry while removing
@@ -695,6 +726,14 @@ impl MemoryEngine {
                 self.upsert_fts_row(&peer)?;
             }
         }
+
+        self.pipeline.notify_forget(&ForgetEvent {
+            space: &space,
+            fact_id,
+            reason,
+            restored_fact_ids: &restored_fact_ids,
+            now_secs,
+        })?;
 
         Ok(ForgetReceipt {
             space,
@@ -2792,5 +2831,97 @@ fn title_case(s: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+/// Space-scoped read-only adapter exposing [`MemoryEngine`] queries to [`MemoryPipeline`]
+/// plugins without granting mutable or raw SQLite access.
+struct EngineStoreView<'a> {
+    engine: &'a MemoryEngine,
+    retention_cache: RefCell<BTreeMap<String, BTreeMap<String, ConceptState>>>,
+}
+
+impl<'a> EngineStoreView<'a> {
+    const fn new(engine: &'a MemoryEngine) -> Self {
+        Self {
+            engine,
+            retention_cache: RefCell::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl StoreView for EngineStoreView<'_> {
+    fn fts_search(
+        &self,
+        space: &str,
+        query: &str,
+        include_superseded: bool,
+    ) -> Result<Vec<(String, f64)>, MemoryError> {
+        let scores = self
+            .engine
+            .lexical_search(space, query, include_superseded)?;
+        Ok(scores.into_iter().collect())
+    }
+
+    fn vector_search(
+        &self,
+        space: &str,
+        query_vec: &[f32],
+    ) -> Result<Vec<(String, f64)>, MemoryError> {
+        let scores = self.engine.embedding_search(space, query_vec)?;
+        Ok(scores.into_iter().collect())
+    }
+
+    fn spreading_activation(
+        &self,
+        space: &str,
+        seeds: &[(String, f64)],
+        hops: usize,
+    ) -> Result<BTreeMap<String, f64>, MemoryError> {
+        let (concepts, links, weights, _fact_links, _edge_meta) =
+            self.engine.load_graph_parts(space)?;
+        Ok(spreading_activation(
+            &concepts, &links, &weights, seeds, hops,
+        ))
+    }
+
+    fn recent_fact_ids(
+        &self,
+        space: &str,
+        limit: usize,
+        include_superseded: bool,
+    ) -> Result<Vec<String>, MemoryError> {
+        self.engine
+            .recent_fact_ids(space, limit, include_superseded)
+    }
+
+    fn get_fact(&self, space: &str, fact_id: &str) -> Result<Option<FactRecord>, MemoryError> {
+        self.engine.get_fact_raw(space, fact_id)
+    }
+
+    fn list_active_facts(&self, space: &str) -> Result<Vec<FactRecord>, MemoryError> {
+        self.engine.list_active_facts(space)
+    }
+
+    fn retention_for(
+        &self,
+        space: &str,
+        fact_id: &str,
+        now_secs: i64,
+    ) -> Result<(Option<f64>, String), MemoryError> {
+        if !self.retention_cache.borrow().contains_key(space) {
+            let map = self.engine.load_retention_states(space)?;
+            self.retention_cache
+                .borrow_mut()
+                .insert(space.to_owned(), map);
+        }
+        let cache = self.retention_cache.borrow();
+        let (r, health) = cache
+            .get(space)
+            .and_then(|m| m.get(fact_id))
+            .map_or((None, opensecond_mnemonic::ConceptHealth::New), |st| {
+                evaluate_retention(st, now_secs, &self.engine.queue_policy)
+            });
+        Ok((r, health_str(health).to_owned()))
     }
 }
