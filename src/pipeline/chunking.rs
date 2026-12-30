@@ -1,0 +1,413 @@
+//! Zero-I/O query-focused passage extraction and fair per-hit context packing.
+//!
+//! Solves two classic long-context memory failure modes without any LLM calls:
+//! 1. **Tail truncation inside long sessions:** Instead of taking the first `N` characters of a
+//!    15,000-character transcript (missing facts buried at turn #50), [`extract_focused_passage`]
+//!    scores contiguous turn windows against salient query terms and returns the highest-evidence
+//!    excerpt(s) within `max_chars`.
+//! 2. **Rank-1 context starvation:** [`pack_recall_snippets`] enforces a fair per-hit character
+//!    budget so one massive Rank-1 conversation can never crowd out Rank-2..Rank-5 memories on
+//!    multi-session questions, while optionally surfacing Space-scoped [`PersonaSignal`] traits
+//!    for preference/persona queries.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::pipeline::intent::classify_query_intent;
+use crate::pipeline::persona::{PersonaKind, PersonaSignal};
+use crate::types::RecallHit;
+
+/// One budgeted, query-focused memory passage ready to pass to an LLM reader or MCP caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackedMemorySnippet {
+    /// Fact identifier (or `"living_persona"` for the synthetic Space-scoped persona card).
+    pub fact_id: String,
+    /// Subject / session identifier.
+    pub subject: String,
+    /// Original fact title (preserving date/session headers).
+    pub title: String,
+    /// Focused passage text fitted within the per-hit budget.
+    pub text: String,
+    /// Ranking score from the memory pipeline.
+    pub score: f64,
+}
+
+const PASSAGE_STOPWORDS: &[&str] = &[
+    "about", "after", "again", "all", "also", "always", "and", "any", "are", "because", "been",
+    "before", "being", "between", "both", "but", "can", "could", "did", "does", "doing", "done",
+    "for", "from", "get", "got", "had", "has", "have", "having", "her", "here", "him", "his",
+    "how", "into", "its", "just", "know", "like", "make", "many", "more", "most", "much", "not",
+    "now", "one", "only", "other", "our", "out", "over", "really", "remember", "said", "same",
+    "she", "should", "some", "still", "such", "tell", "than", "that", "the", "their", "them",
+    "then", "there", "these", "they", "thing", "think", "this", "those", "time", "told", "too",
+    "user", "very", "want", "was", "way", "well", "were", "what", "when", "where", "which", "who",
+    "whom", "whose", "why", "will", "with", "would", "you", "your",
+];
+
+fn extract_query_terms(query: &str) -> Vec<String> {
+    let mut terms: BTreeSet<String> = BTreeSet::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+        let lower = raw.to_lowercase();
+        let char_len = lower.chars().count();
+        if (char_len >= 3 || lower.chars().any(|c| c.is_ascii_digit()))
+            && PASSAGE_STOPWORDS.binary_search(&lower.as_str()).is_err()
+        {
+            terms.insert(lower);
+        }
+    }
+    terms.into_iter().collect()
+}
+
+/// Extracts the highest-relevance contiguous passage(s) from `value` for `query` within
+/// `max_chars` Unicode characters, preserving complete lines/turns whenever possible.
+///
+/// If `value` already fits within `max_chars`, it is returned untouched.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn extract_focused_passage(query: &str, value: &str, max_chars: usize) -> String {
+    let trimmed = value.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() <= 1 {
+        return extract_single_line_window(query, trimmed, max_chars);
+    }
+
+    let q_terms = extract_query_terms(query);
+    if q_terms.is_empty() {
+        return take_chars(trimmed, max_chars);
+    }
+
+    // Score each line by distinct query-term hits + numeric/rare match weight.
+    let line_scores: Vec<f64> = lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let low = line.to_lowercase();
+            let mut score = 0.0_f64;
+            let mut distinct = 0_usize;
+            for term in &q_terms {
+                let matched = low.contains(term.as_str())
+                    || (term.is_ascii() && term.len() >= 6 && low.contains(&term[..5]));
+                if matched {
+                    distinct += 1;
+                    let rarity_boost = if term.chars().any(|c| c.is_ascii_digit()) {
+                        1.6
+                    } else if term.len() >= 7 {
+                        1.3
+                    } else {
+                        1.0
+                    };
+                    score += rarity_boost;
+                }
+            }
+            if distinct >= 2 {
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    score += (distinct as f64) * 0.65;
+                }
+            }
+            // Tiny recency tie-break toward later turns inside the same session (updates).
+            #[allow(clippy::cast_precision_loss)]
+            let pos_frac = (idx as f64) / (lines.len().max(1) as f64);
+            if score > 0.0 {
+                score + 0.05 * pos_frac
+            } else {
+                0.0
+            }
+        })
+        .collect();
+
+    // Build up to 2 focused windows (best peak + optional second distant peak) within `max_chars`.
+    let has_two_windows = max_chars >= 1_200;
+    let first_budget = if has_two_windows {
+        (max_chars * 62) / 100
+    } else {
+        max_chars
+    };
+
+    let (w1_start, w1_end, w1_score) = best_line_window(&lines, &line_scores, first_budget, None);
+    if w1_score <= 0.0 {
+        // No lexical match inside this document (e.g. pure semantic/cross-lingual match):
+        // return head + tail slice so both opening context and latest turns remain visible.
+        return head_and_tail(trimmed, max_chars);
+    }
+
+    let first_text = join_lines_capped(&lines[w1_start..w1_end], first_budget);
+    if !has_two_windows {
+        return first_text;
+    }
+
+    let remaining = max_chars.saturating_sub(first_text.chars().count() + 7);
+    if remaining < 240 {
+        return first_text;
+    }
+
+    let (w2_start, w2_end, w2_score) = best_line_window(
+        &lines,
+        &line_scores,
+        remaining,
+        Some((w1_start, w1_end)),
+    );
+    if w2_score <= 0.0 {
+        // Expand single window to fill full `max_chars` cleanly.
+        let (full_s, full_e, _) = best_line_window(&lines, &line_scores, max_chars, None);
+        return join_lines_capped(&lines[full_s..full_e], max_chars);
+    }
+
+    let second_text = join_lines_capped(&lines[w2_start..w2_end], remaining);
+    if w1_start < w2_start {
+        format!("{first_text}\n[...]\n{second_text}")
+    } else {
+        format!("{second_text}\n[...]\n{first_text}")
+    }
+}
+
+fn best_line_window(
+    lines: &[&str],
+    scores: &[f64],
+    char_budget: usize,
+    exclude: Option<(usize, usize)>,
+) -> (usize, usize, f64) {
+    let mut best = (0_usize, 1_usize, 0.0_f64);
+    let n = lines.len();
+    for start in 0..n {
+        if let Some((ex_s, ex_e)) = exclude
+            && start >= ex_s
+            && start < ex_e
+        {
+            continue;
+        }
+        let mut chars = 0_usize;
+        let mut acc = 0.0_f64;
+        let mut end = start;
+        while end < n {
+            if let Some((ex_s, ex_e)) = exclude
+                && end >= ex_s
+                && end < ex_e
+            {
+                break;
+            }
+            let line_len = lines[end].chars().count() + 1;
+            if end > start && chars + line_len > char_budget {
+                break;
+            }
+            chars += line_len;
+            acc += scores[end];
+            end += 1;
+            if chars >= char_budget {
+                break;
+            }
+        }
+        if acc > best.2 {
+            best = (start, end, acc);
+        }
+    }
+    best
+}
+
+fn extract_single_line_window(query: &str, text: &str, max_chars: usize) -> String {
+    let q_terms = extract_query_terms(query);
+    let lower = text.to_lowercase();
+    let mut best_byte: Option<usize> = None;
+    for term in &q_terms {
+        if let Some(pos) = lower.find(term.as_str()) {
+            best_byte = Some(best_byte.map_or(pos, |b| b.min(pos)));
+        }
+    }
+    let Some(byte_pos) = best_byte else {
+        return head_and_tail(text, max_chars);
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let match_char = text[..byte_pos.min(text.len())].chars().count();
+    let half = max_chars / 2;
+    let start = match_char.saturating_sub(half);
+    let end = (start + max_chars).min(chars.len());
+    let start = end.saturating_sub(max_chars);
+    chars[start..end].iter().collect()
+}
+
+fn join_lines_capped(lines: &[&str], max_chars: usize) -> String {
+    let joined = lines.join("\n");
+    take_chars(&joined, max_chars)
+}
+
+fn take_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn head_and_tail(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        return s.to_owned();
+    }
+    let head_len = (max_chars * 55) / 100;
+    let tail_len = max_chars.saturating_sub(head_len + 7);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len().saturating_sub(tail_len)..]
+        .iter()
+        .collect();
+    format!("{head}\n[...]\n{tail}")
+}
+
+/// Formats the Space's most relevant [`PersonaSignal`] entries as a compact `[Compiled Living Persona]`
+/// header when `query` carries preference/persona/personal-background intent.
+#[must_use]
+pub fn format_persona_header(
+    query: &str,
+    profile: &[PersonaSignal],
+    max_chars: usize,
+) -> Option<String> {
+    if profile.is_empty() || max_chars < 80 {
+        return None;
+    }
+    let intent = classify_query_intent(query);
+    if !intent.preference_or_persona {
+        return None;
+    }
+
+    let q_terms = extract_query_terms(query);
+    let mut scored: Vec<(f64, &PersonaSignal)> = profile
+        .iter()
+        .map(|sig| {
+            let low = sig.excerpt.to_lowercase();
+            let mut s = match sig.kind {
+                PersonaKind::UpdateOrForget => 1.4,
+                PersonaKind::Health => 1.2,
+                PersonaKind::Preference => 1.1,
+                PersonaKind::Background | PersonaKind::Habit => 1.0,
+            };
+            for term in &q_terms {
+                if low.contains(term.as_str()) {
+                    s += 2.0;
+                }
+            }
+            (s, sig)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
+            .then_with(|| a.1.fact_id.cmp(&b.1.fact_id))
+    });
+
+    let mut out = String::from("[Compiled Living Persona — Space Profile]\n");
+    let mut seen_excerpts: BTreeSet<&str> = BTreeSet::new();
+    let mut added = 0_usize;
+    for (_, sig) in scored {
+        if !seen_excerpts.insert(sig.excerpt.as_str()) {
+            continue;
+        }
+        let line = format!("- ({:?}) {}\n", sig.kind, sig.excerpt);
+        if out.chars().count() + line.chars().count() > max_chars {
+            break;
+        }
+        out.push_str(&line);
+        added += 1;
+        if added >= 8 {
+            break;
+        }
+    }
+    (added > 0).then_some(out.trim_end().to_owned())
+}
+
+/// Packs ranked [`RecallHit`]s into fair per-hit focused passages within `max_total_chars`,
+/// guaranteeing that one oversized Rank-1 transcript cannot starve Ranks #2..#k and optionally
+/// prepending the Space's compiled living persona card for preference/persona queries.
+#[must_use]
+pub fn pack_recall_snippets(
+    query: &str,
+    hits: &[RecallHit],
+    persona_profile: Option<&[PersonaSignal]>,
+    max_total_chars: usize,
+    per_hit_cap: usize,
+) -> Vec<PackedMemorySnippet> {
+    if hits.is_empty() || max_total_chars == 0 {
+        return Vec::new();
+    }
+
+    let mut out: Vec<PackedMemorySnippet> = Vec::with_capacity(hits.len() + 1);
+    let mut used_chars = 0_usize;
+
+    if let Some(profile) = persona_profile {
+        let persona_budget = (max_total_chars / 8).clamp(400, 1_400);
+        if let Some(header) = format_persona_header(query, profile, persona_budget) {
+            used_chars += header.chars().count();
+            out.push(PackedMemorySnippet {
+                fact_id: "living_persona".to_owned(),
+                subject: "living_persona".to_owned(),
+                title: "Compiled Living Persona".to_owned(),
+                text: header,
+                score: hits.first().map_or(1.0, |h| h.score + 0.01),
+            });
+        }
+    }
+
+    let remaining_total = max_total_chars.saturating_sub(used_chars);
+    let fair_share = (remaining_total / hits.len().max(1)).max(400);
+    let effective_cap = per_hit_cap.max(400).min(fair_share.max(per_hit_cap));
+
+    for (idx, hit) in hits.iter().enumerate() {
+        let rem = max_total_chars.saturating_sub(used_chars);
+        if rem < 120 {
+            break;
+        }
+        // Guarantee later hits still receive fair room instead of letting hit #0 consume everything.
+        let hits_left = hits.len().saturating_sub(idx);
+        let dynamic_cap = (rem / hits_left.max(1)).max(600).min(effective_cap).min(rem);
+        let focused = extract_focused_passage(query, &hit.fact.value, dynamic_cap);
+        used_chars += focused.chars().count();
+        out.push(PackedMemorySnippet {
+            fact_id: hit.fact.id.clone(),
+            subject: hit.fact.subject.clone(),
+            title: hit.fact.title.clone(),
+            text: focused,
+            score: hit.score,
+        });
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focused_passage_extracts_buried_needle_from_long_transcript() {
+        let mut lines = Vec::new();
+        for i in 0..80 {
+            lines.push(format!(
+                "user: General filler conversation line number {i} discussing daily weather and traffic."
+            ));
+        }
+        lines.push(
+            "user: I bought my Bianchi road bike on March 14, 2024 for $1,450 in Lisbon.".to_owned(),
+        );
+        for i in 80..120 {
+            lines.push(format!(
+                "assistant: Follow-up acknowledgement line number {i} about errands."
+            ));
+        }
+        let transcript = lines.join("\n");
+        assert!(transcript.len() > 8_000);
+
+        let excerpt = extract_focused_passage(
+            "How much did I pay for my Bianchi road bike?",
+            &transcript,
+            1_200,
+        );
+        assert!(excerpt.chars().count() <= 1_200);
+        assert!(
+            excerpt.contains("Bianchi road bike") && excerpt.contains("$1,450"),
+            "focused passage must locate buried turn #80, got: {excerpt}"
+        );
+    }
+}

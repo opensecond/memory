@@ -254,6 +254,20 @@ impl MemoryEngine {
         self.db_path.as_deref()
     }
 
+    /// Returns the compiled living persona signals for `space` (subject to [`AccessPolicy`]),
+    /// populated by [`crate::pipeline::PersonaSubsystem`] when registered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] if `space` is not authorized by [`AccessPolicy`].
+    pub fn compiled_persona(
+        &self,
+        space: Option<&str>,
+    ) -> Result<Vec<crate::pipeline::PersonaSignal>, MemoryError> {
+        let space = self.policy.resolve_space(space)?;
+        Ok(self.pipeline.compiled_persona(&space))
+    }
+
     /// Grounds, revises, persists, and optionally embeds a new memory fact.
     ///
     /// # Errors

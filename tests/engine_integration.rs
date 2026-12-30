@@ -1313,3 +1313,59 @@ fn calibrated_abstention_gate_abstains_on_unsupported_queries_and_accepts_ground
         unsupported.hits
     );
 }
+
+#[test]
+fn pack_recall_snippets_preserves_multi_hit_budget_and_living_persona_card() {
+    use opensecond_memory::pipeline::{MemoryPipeline, pack_recall_snippets};
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let filler = "assistant: Filler turn about daily errands and scheduling.\n".repeat(120);
+    engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-1".to_owned()),
+                title: Some("[2025-04-02] s-1".to_owned()),
+                value: format!(
+                    "{filler}user: I prefer astrophysics podcasts on my morning commute.\n"
+                ),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-2".to_owned()),
+                title: Some("[2025-04-10] s-2".to_owned()),
+                value: "user: I avoid noisy true crime podcasts during my commute.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 60,
+        )
+        .unwrap();
+
+    let query = "Recommend a podcast for my morning commute.";
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: query.to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 120,
+            None,
+        )
+        .unwrap();
+    let persona = engine.compiled_persona(None).unwrap();
+    let packed = pack_recall_snippets(query, &resp.hits, Some(&persona), 3_000, 1_200);
+
+    // Persona card is prepended AND both session hits survive within the 3,000-char budget.
+    assert_eq!(packed[0].fact_id, "living_persona");
+    assert!(packed[0].text.contains("astrophysics"));
+    assert!(packed.iter().any(|p| p.subject == "s-1" && p.text.contains("astrophysics")));
+    assert!(packed.iter().any(|p| p.subject == "s-2" && p.text.contains("true crime")));
+}

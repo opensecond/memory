@@ -17,6 +17,7 @@
 
 pub mod abstention;
 pub mod bm25;
+pub mod chunking;
 pub mod context;
 pub mod entity_graph;
 pub mod episodic;
@@ -35,6 +36,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::MemoryError;
 pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
+pub use crate::pipeline::chunking::{
+    PackedMemorySnippet, extract_focused_passage, format_persona_header, pack_recall_snippets,
+};
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
     RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView,
@@ -102,6 +106,7 @@ pub struct MemoryPipeline {
     fusion: Arc<dyn FusionPolicy>,
     reranker: Arc<dyn Reranker>,
     abstention_gate: Arc<dyn AbstentionGate>,
+    persona_ref: Option<Arc<PersonaSubsystem>>,
     modes: BTreeMap<String, ModuleMode>,
 }
 
@@ -126,13 +131,14 @@ impl MemoryPipeline {
             fusion: Arc::new(AdaptiveHybridFusion::default()),
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
+            persona_ref: None,
             modes: BTreeMap::new(),
         }
     }
 
     /// Builds the multi-subsystem cognitive pipeline combining:
     /// - `Fts5Retriever` (SQLite FTS5 BM25)
-    /// - `OkapiBm25Subsystem` (stopword-filtered full-document Okapi BM25)
+    /// - `OkapiBm25Subsystem` (full-document Okapi BM25)
     /// - `VectorRetriever` (optional dense embeddings)
     /// - `ConceptGraphRetriever` (explicit `concept_edges` spreading activation)
     /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with ADR 0052 lateral-inhibition multi-hop spreading)
@@ -144,15 +150,17 @@ impl MemoryPipeline {
         let entity_graph = Arc::new(EntityGraphSubsystem::default());
         let persona = Arc::new(PersonaSubsystem::default());
         let episodic = Arc::new(EpisodicSubsystem::default());
-        Self::default_standard()
+        let mut p = Self::default_standard()
             .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
             .with_retriever(bm25 as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&entity_graph) as Arc<dyn IngestStage>)
             .with_retriever(entity_graph as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
-            .with_retriever(persona as Arc<dyn Retriever>)
+            .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
-            .with_retriever(episodic as Arc<dyn Retriever>)
+            .with_retriever(episodic as Arc<dyn Retriever>);
+        p.persona_ref = Some(persona);
+        p
     }
 
     /// Builds the full cognitive [`Self::multi_subsystem`] pipeline with the calibrated
@@ -170,8 +178,21 @@ impl MemoryPipeline {
             fusion: Arc::new(AdaptiveHybridFusion::default()),
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
+            persona_ref: None,
             modes: BTreeMap::new(),
         }
+    }
+
+    /// Returns the compiled living persona signals for `space` if a [`PersonaSubsystem`] is
+    /// registered and active in this pipeline (empty otherwise).
+    pub fn compiled_persona(&self, space: &str) -> Vec<PersonaSignal> {
+        let Some(ref persona) = self.persona_ref else {
+            return Vec::new();
+        };
+        if self.mode(IngestStage::id(persona.as_ref())) == ModuleMode::Off {
+            return Vec::new();
+        }
+        persona.compiled_profile(space)
     }
 
     /// Returns the active [`ModuleMode`] for `module_id` (defaults to [`ModuleMode::Active`]).
