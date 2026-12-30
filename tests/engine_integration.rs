@@ -1443,3 +1443,68 @@ fn sub_chunking_centered_window_and_multi_query_fanout_work_end_to_end() {
     assert!(ids.contains(&lisbon.fact.id.as_str()));
     assert!(ids.contains(&madrid.fact.id.as_str()));
 }
+
+#[test]
+fn parent_passage_expansion_and_temporal_date_alignment_work() {
+    use opensecond_memory::pipeline::{MemoryPipeline, expand_parent_passage};
+
+    // 1. expand_parent_passage locates a sub-chunk inside a longer parent session and includes
+    // surrounding turns on both sides within max_chars.
+    let mut lines = Vec::new();
+    for i in 1..=30 {
+        lines.push(format!("user: Session turn {i} discussing routine topic {i}."));
+    }
+    lines.push("user: Context lead-in right before the important medical detail.".to_owned());
+    lines.push("user: I have a mild lumbar disc strain from weightlifting.".to_owned());
+    lines.push("assistant: Let's prioritize low-impact core mobility exercises.".to_owned());
+    for i in 34..=60 {
+        lines.push(format!("user: Later turn {i} wrapping up the conversation."));
+    }
+    let parent = lines.join("\n");
+    let sub_chunk = "user: I have a mild lumbar disc strain from weightlifting.";
+    let expanded = expand_parent_passage("exercise advice for my back", sub_chunk, &parent, 500);
+    assert!(expanded.contains("Context lead-in right before"));
+    assert!(expanded.contains("mild lumbar disc strain"));
+    assert!(expanded.contains("low-impact core mobility"));
+
+    // 2. Explicit query year/month aligns dated memory facts cleanly over stale entries.
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let _old = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-2029".to_owned()),
+                title: Some("[2029-03-10] career update".to_owned()),
+                value: "My job title at Apex Labs is Senior Analyst.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let newest = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-2033".to_owned()),
+                title: Some("[2033-06-15] career update".to_owned()),
+                value: "My job title at Apex Labs is Executive Director.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 30 * DAY,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "What is my current job title at Apex Labs as of June 15, 2033?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 35 * DAY,
+            None,
+        )
+        .unwrap();
+    assert_eq!(resp.hits[0].fact.id, newest.fact.id);
+}

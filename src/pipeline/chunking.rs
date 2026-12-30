@@ -491,6 +491,96 @@ pub fn pack_recall_snippets(
     out
 }
 
+/// Expands a winning sub-chunk back into a centered `max_chars` window from its full parent
+/// session transcript, preserving both sub-chunk semantic precision and surrounding turn context.
+///
+/// If `parent_text` already fits within `max_chars`, it is returned verbatim. If `chunk_text`
+/// cannot be located inside `parent_text`, falls back to [`extract_focused_passage`].
+#[must_use]
+pub fn expand_parent_passage(
+    query: &str,
+    chunk_text: &str,
+    parent_text: &str,
+    max_chars: usize,
+) -> String {
+    if max_chars == 0 || parent_text.is_empty() {
+        return String::new();
+    }
+    if parent_text.chars().count() <= max_chars {
+        return parent_text.to_owned();
+    }
+
+    let parent_lines: Vec<&str> = parent_text.lines().collect();
+    if parent_lines.len() <= 1 {
+        return extract_focused_passage(query, parent_text, max_chars);
+    }
+
+    // Locate the anchor line inside parent_lines matching a distinctive line from chunk_text.
+    let chunk_lines: Vec<&str> = chunk_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.len() >= 16)
+        .collect();
+    let mut match_lines: Vec<usize> = Vec::new();
+    if !chunk_lines.is_empty() {
+        let probe = chunk_lines[chunk_lines.len() / 2];
+        for (idx, pl) in parent_lines.iter().enumerate() {
+            if pl.trim() == probe || pl.contains(probe) {
+                match_lines.push(idx);
+                break;
+            }
+        }
+        if match_lines.is_empty() {
+            for candidate in &chunk_lines {
+                if let Some((idx, _)) = parent_lines
+                    .iter()
+                    .enumerate()
+                    .find(|(_, pl)| pl.contains(*candidate))
+                {
+                    match_lines.push(idx);
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(&center) = match_lines.first() else {
+        return extract_focused_passage(query, parent_text, max_chars);
+    };
+
+    // Expand outward symmetrically (45% backward, 55% forward) from the winning sub-chunk anchor.
+    let back_budget = (max_chars * 45) / 100;
+    let mut start = center;
+    let mut back_used = 0_usize;
+    while start > 0 {
+        let len = parent_lines[start - 1].chars().count() + 1;
+        if back_used + len > back_budget {
+            break;
+        }
+        start -= 1;
+        back_used += len;
+    }
+
+    let mut out = String::new();
+    let mut used = 0_usize;
+    for (idx, line) in parent_lines[start..].iter().enumerate() {
+        let add = line.chars().count() + usize::from(idx > 0);
+        if used + add > max_chars {
+            if idx == 0 {
+                let clipped: String = line.chars().take(max_chars).collect();
+                out.push_str(&clipped);
+            }
+            break;
+        }
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+        used += add;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

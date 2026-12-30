@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::MemoryError;
+use crate::pipeline::chunking::extract_focused_passage;
 use crate::pipeline::context::RecallContext;
 use crate::types::RecallHit;
 
@@ -144,7 +145,16 @@ impl HttpReranker {
         let window = hits.len().min(self.max_candidates);
         let documents: Vec<String> = hits[..window]
             .iter()
-            .map(|h| format!("{}: {}", h.fact.title, h.fact.value))
+            .map(|h| {
+                // Focus long transcripts to <= 1,400 chars so 512-token cross-encoders never clip
+                // buried needles past their context limit.
+                let body = if h.fact.value.chars().count() > 1_400 {
+                    extract_focused_passage(query, &h.fact.value, 1_400)
+                } else {
+                    h.fact.value.clone()
+                };
+                format!("{}: {body}", h.fact.title)
+            })
             .collect();
 
         let mut body = json!({
@@ -204,9 +214,21 @@ impl HttpReranker {
             }
         }
 
+        // Detect raw logit outputs (e.g. llama.cpp --reranking / BGE cross-encoders returning
+        // unbounded logits like -11..+10) and map monotonically into (0, 1) while preserving exact
+        // cross-encoder ranking order. Endpoints already returning [0, 1] probabilities pass verbatim.
+        let has_raw_logits = scores
+            .iter()
+            .flatten()
+            .any(|&s| !(0.0..=1.0).contains(&s));
+
         for (hit, sc) in hits[..window].iter_mut().zip(scores) {
             if let Some(rel) = sc {
-                hit.score = rel;
+                hit.score = if has_raw_logits {
+                    1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())
+                } else {
+                    rel
+                };
             }
         }
 

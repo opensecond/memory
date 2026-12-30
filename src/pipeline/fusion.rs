@@ -62,8 +62,8 @@ impl Default for AdaptiveHybridFusion {
         Self {
             lexical_weight: 1.0,
             semantic_weight: 1.05,
-            graph_weight: 0.75,
-            custom_weight: 0.85,
+            graph_weight: 0.35,
+            custom_weight: 0.42,
             min_semantic_candidate: 0.40,
             retention_base: 0.88,
             retention_slope: 0.12,
@@ -71,6 +71,91 @@ impl Default for AdaptiveHybridFusion {
             use_intent_routing: true,
         }
     }
+}
+
+/// Extracts optional 4-digit year and 2-digit month hints (`"YYYY"`, `"YYYY-MM"`) mentioned in a
+/// natural-language query so temporal/as-of-date queries align cleanly with dated memory facts.
+fn extract_query_date_hints(query: &str) -> (Vec<String>, Vec<String>) {
+    const MONTHS: &[(&str, &str)] = &[
+        ("january", "01"),
+        ("february", "02"),
+        ("march", "03"),
+        ("april", "04"),
+        ("may", "05"),
+        ("june", "06"),
+        ("july", "07"),
+        ("august", "08"),
+        ("september", "09"),
+        ("october", "10"),
+        ("november", "11"),
+        ("december", "12"),
+        ("jan ", "01"),
+        ("feb ", "02"),
+        ("mar ", "03"),
+        ("apr ", "04"),
+        ("jun ", "06"),
+        ("jul ", "07"),
+        ("aug ", "08"),
+        ("sep ", "09"),
+        ("sept ", "09"),
+        ("oct ", "10"),
+        ("nov ", "11"),
+        ("dec ", "12"),
+    ];
+
+    let mut years = Vec::new();
+    let mut year_months = Vec::new();
+    let lower = query.to_ascii_lowercase();
+
+    let mut months_found: Vec<&'static str> = Vec::new();
+    for (name, num) in MONTHS {
+        if lower.contains(name) && !months_found.contains(num) {
+            months_found.push(num);
+        }
+    }
+
+    for tok in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if tok.len() == 4
+            && let Ok(yr) = tok.parse::<u16>()
+            && (1990..=2099).contains(&yr)
+        {
+            let y = tok.to_owned();
+            if !years.contains(&y) {
+                for m in &months_found {
+                    year_months.push(format!("{y}-{m}"));
+                }
+                years.push(y);
+            }
+        }
+    }
+    (years, year_months)
+}
+
+fn temporal_date_bonus(
+    fact_title: &str,
+    fact_value: &str,
+    years: &[String],
+    year_months: &[String],
+) -> f64 {
+    if years.is_empty() {
+        return 0.0;
+    }
+    let header_end = fact_value
+        .char_indices()
+        .nth(180)
+        .map_or(fact_value.len(), |(idx, _)| idx);
+    let prefix = &fact_value[..header_end];
+    for ym in year_months {
+        if fact_title.contains(ym.as_str()) || prefix.contains(ym.as_str()) {
+            return 0.34;
+        }
+    }
+    for y in years {
+        if fact_title.contains(y.as_str()) || prefix.contains(y.as_str()) {
+            return 0.22;
+        }
+    }
+    0.0
 }
 
 impl FusionPolicy for AdaptiveHybridFusion {
@@ -160,12 +245,12 @@ impl FusionPolicy for AdaptiveHybridFusion {
                 } else {
                     0.0
                 };
-                let raw_bonus = if max_raw >= 6.0 {
-                    ((max_raw - 6.0) / (18.0 + max_raw)).clamp(0.0, 0.35)
+                let raw_bonus = if max_raw >= 5.0 {
+                    ((max_raw - 5.0) / (16.0 + max_raw)).clamp(0.0, 0.45)
                 } else {
                     0.0
                 };
-                (0.60 * top + 0.40 * mean + agree_bonus + raw_bonus).min(1.55)
+                (0.60 * top + 0.40 * mean + agree_bonus + raw_bonus).min(1.65)
             };
             lexical_scores.insert(fid, blended);
         }
@@ -178,22 +263,23 @@ impl FusionPolicy for AdaptiveHybridFusion {
         }
 
         let intent = classify_query_intent(ctx.query);
+        let (query_years, query_year_months) = extract_query_date_hints(ctx.query);
         let (eff_ret_base, eff_ret_slope, eff_graph_weight, eff_custom_weight) =
             if self.use_intent_routing {
                 let (rb, rs) = if intent.temporal_or_update {
-                    (0.78, 0.22)
+                    (0.68, 0.32)
                 } else {
                     (self.retention_base, self.retention_slope)
                 };
                 let gw = if intent.multihop_or_summary {
-                    self.graph_weight * 1.25
+                    self.graph_weight * 1.55
                 } else {
                     self.graph_weight
                 };
                 let cw = if intent.preference_or_persona {
-                    self.custom_weight * 1.35
+                    self.custom_weight * 2.0
                 } else if intent.multihop_or_summary || intent.temporal_or_update {
-                    self.custom_weight * 1.15
+                    self.custom_weight * 1.25
                 } else {
                     self.custom_weight
                 };
@@ -230,10 +316,16 @@ impl FusionPolicy for AdaptiveHybridFusion {
                 } else {
                     0.0
                 };
+            let date_bonus = if self.use_intent_routing {
+                temporal_date_bonus(&fact.title, &fact.value, &query_years, &query_year_months)
+            } else {
+                0.0
+            };
             let base = lex * self.lexical_weight
                 + emb_contrib
                 + graph_act * eff_graph_weight
                 + custom * eff_custom_weight
+                + date_bonus
                 + if ctx.query.is_empty() { 0.1 } else { 0.0 };
             let pin = if fact.pinned { self.pin_bonus } else { 0.0 };
             let final_score = (base + pin) * retention_weight;

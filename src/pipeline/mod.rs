@@ -37,8 +37,8 @@ use crate::error::MemoryError;
 pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
-    PackedMemorySnippet, extract_focused_passage, format_persona_header, pack_recall_snippets,
-    split_turn_chunks,
+    PackedMemorySnippet, expand_parent_passage, extract_focused_passage, format_persona_header,
+    pack_recall_snippets, split_turn_chunks,
 };
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
