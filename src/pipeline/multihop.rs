@@ -228,6 +228,31 @@ impl Retriever for IterativeBridgeRetriever {
     }
 }
 
+/// Extracts salient novel 2-hop bridge entities from `text` by zooming into the
+/// `window_chars`-character sentence window around `query` and filtering out recurring
+/// dialogue speaker labels (`Speaker: ...`) and terms already present in `query`.
+#[must_use]
+pub fn extract_bridge_entities_from_passage(
+    query: &str,
+    text: &str,
+    window_chars: usize,
+) -> Vec<String> {
+    if query.trim().is_empty() || text.trim().is_empty() {
+        return Vec::new();
+    }
+    let query_lower_terms: BTreeSet<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .map(str::to_lowercase)
+        .collect();
+    let speaker_labels = collect_dialogue_speaker_labels(text);
+    let focused = extract_focused_passage(query, text, window_chars.max(120));
+    extract_novel_bridge_entities(&focused, &query_lower_terms, &speaker_labels)
+        .into_iter()
+        .map(|(entity, _)| entity)
+        .collect()
+}
+
 /// Collects lowercase speaker prefixes (`"caroline"`, `"melanie"`, etc.) that appear repeatedly
 /// as turn labels (`Speaker: ...`) in a chat transcript so dialogue participants are not mistaken
 /// for selective 2-hop bridge entities.

@@ -18,10 +18,10 @@ default = []
 postgres = ["dep:sqlx"]
 
 [dependencies]
-opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
-opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
-opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
-opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
+opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }

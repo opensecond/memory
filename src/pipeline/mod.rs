@@ -56,9 +56,13 @@ pub use crate::pipeline::ingest::IngestStage;
 pub use crate::pipeline::intent::{
     IntentProfile, QueryIntent, classify_query_intent, decompose_query,
 };
-pub use crate::pipeline::multihop::IterativeBridgeRetriever;
+pub use crate::pipeline::multihop::{
+    IterativeBridgeRetriever, extract_bridge_entities_from_passage,
+};
 pub use crate::pipeline::persona::{PersonaKind, PersonaSignal, PersonaSubsystem};
-pub use crate::pipeline::rerank::{HttpReranker, PassThroughReranker, RerankConfig, Reranker};
+pub use crate::pipeline::rerank::{
+    HttpReranker, PassThroughReranker, RerankConfig, RerankedText, Reranker,
+};
 pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };

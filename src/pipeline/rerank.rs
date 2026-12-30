@@ -82,6 +82,17 @@ impl RerankConfig {
     }
 }
 
+/// One candidate text reranked by [`HttpReranker::rerank_scored_texts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RerankedText {
+    /// Zero-based index into the caller's input candidate slice.
+    pub index: usize,
+    /// Confidence-adaptive blended Stage-1 + Stage-2 cross-encoder score in `[0.0, 1.0]`.
+    pub score: f64,
+    /// Calibrated cross-encoder probability in `[0.0, 1.0]` before Stage-1 blending.
+    pub cross_encoder_score: f64,
+}
+
 /// Async HTTP Stage-2 cross-encoder reranker (`POST <url>/v1/rerank`, ADR 0052).
 #[derive(Clone)]
 pub struct HttpReranker {
@@ -300,6 +311,167 @@ impl HttpReranker {
         });
         hits.append(&mut head);
         Ok(hits)
+    }
+
+    /// Reranks arbitrary `(title, body, stage1_score)` candidates against `query` using the exact
+    /// same 512-token long-query budgeting, focused-passage centering, calibrated logit sigmoid,
+    /// and confidence-adaptive Stage-1/Stage-2 fusion used by [`HttpReranker::rerank_hits`].
+    ///
+    /// Returns `(ranked_candidates, abstained_by_cross_encoder)` where `abstained_by_cross_encoder`
+    /// is `true` when the cross-encoder scored EVERY candidate below the calibrated abstention
+    /// floor (`0.08`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Embedding`] if the endpoint is unreachable or returns invalid JSON.
+    #[allow(clippy::too_many_lines)]
+    pub async fn rerank_scored_texts(
+        &self,
+        query: &str,
+        candidates: &[(String, String, f64)],
+    ) -> Result<(Vec<RerankedText>, bool), MemoryError> {
+        if candidates.is_empty() || query.trim().is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        let window = candidates.len().min(self.max_candidates);
+        let q_char_len = query.chars().count();
+        let rerank_query: String = if q_char_len > 700 {
+            let head: String = query.chars().take(350).collect();
+            let tail: String = query
+                .chars()
+                .skip(q_char_len.saturating_sub(350))
+                .collect();
+            format!("{head} ... {tail}")
+        } else {
+            query.to_owned()
+        };
+        let doc_budget = 1_650_usize
+            .saturating_sub(rerank_query.chars().count())
+            .clamp(500, 1_400);
+
+        let documents: Vec<String> = candidates[..window]
+            .iter()
+            .map(|(title, body, _)| {
+                let focused = if body.chars().count() > doc_budget {
+                    extract_focused_passage(query, body, doc_budget)
+                } else {
+                    body.clone()
+                };
+                if title.trim().is_empty() {
+                    focused
+                } else {
+                    format!("{title}: {focused}")
+                }
+            })
+            .collect();
+
+        let mut body = json!({
+            "query": rerank_query,
+            "documents": documents,
+        });
+        if let Some(model) = &self.model {
+            body["model"] = Value::from(model.as_str());
+        }
+        let mut req = self
+            .client
+            .post(&self.endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+
+        let response = req
+            .send()
+            .await
+            .map_err(|err| MemoryError::Embedding(format!("rerank request failed: {err}")))?;
+        if !response.status().is_success() {
+            return Err(MemoryError::Embedding(format!(
+                "rerank endpoint returned HTTP {}",
+                response.status()
+            )));
+        }
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|err| MemoryError::Embedding(format!("invalid rerank JSON: {err}")))?;
+        let results = payload
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                MemoryError::Embedding("rerank response missing results array".to_owned())
+            })?;
+
+        let mut raw_scores: Vec<Option<f64>> = vec![None; window];
+        for item in results {
+            let Some(idx) = item
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+            else {
+                continue;
+            };
+            if idx < window {
+                raw_scores[idx] = item
+                    .get("relevance_score")
+                    .or_else(|| item.get("score"))
+                    .and_then(Value::as_f64);
+            }
+        }
+
+        let has_raw_logits = raw_scores
+            .iter()
+            .flatten()
+            .any(|&s| !(0.0..=1.0).contains(&s));
+        let ce_probs: Vec<f64> = raw_scores
+            .into_iter()
+            .map(|sc| {
+                sc.map_or(0.0, |rel| {
+                    if has_raw_logits {
+                        1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())
+                    } else {
+                        rel
+                    }
+                })
+            })
+            .collect();
+
+        let max_ce = ce_probs.iter().copied().fold(0.0_f64, f64::max);
+        let min_ce = ce_probs.iter().copied().fold(1.0_f64, f64::min);
+        let spread = (max_ce - min_ce).clamp(0.0, 1.0);
+        let abstained = max_ce < 0.08;
+        let max_stage1 = candidates[..window]
+            .iter()
+            .map(|(_, _, s)| *s)
+            .fold(0.0_f64, f64::max)
+            .max(1e-6);
+
+        let mut out: Vec<RerankedText> = Vec::with_capacity(candidates.len());
+        let max_ce_weight = if q_char_len > 240 { 0.35 } else { 0.86 };
+        let ce_weight = (0.30 + 1.05 * spread).clamp(0.30, max_ce_weight);
+        for (idx, ((_, _, s1), ce)) in candidates[..window].iter().zip(ce_probs).enumerate() {
+            let score = if !has_raw_logits || abstained {
+                ce
+            } else {
+                let s1_norm = (s1 / max_stage1).clamp(0.0, 1.0);
+                ce_weight * ce + (1.0 - ce_weight) * s1_norm
+            };
+            out.push(RerankedText {
+                index: idx,
+                score,
+                cross_encoder_score: ce,
+            });
+        }
+        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+        for (idx, (_, _, s1)) in candidates.iter().enumerate().skip(window) {
+            let s1_norm = (s1 / max_stage1).clamp(0.0, 1.0) * 0.05;
+            out.push(RerankedText {
+                index: idx,
+                score: s1_norm,
+                cross_encoder_score: 0.0,
+            });
+        }
+        Ok((out, abstained))
     }
 
     /// Semantically reranks a Space's compiled [`PersonaSignal`] entries against `query` in one
