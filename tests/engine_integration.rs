@@ -1198,7 +1198,10 @@ fn persona_and_episodic_subsystems_boost_recall_and_scrub_on_forget() {
     }
 
     assert_eq!(persona.indexed_fact_count("personal"), 1);
-    assert!(!persona.compiled_profile("personal").is_empty(), "compiled persona profile should be populated");
+    assert!(
+        !persona.compiled_profile("personal").is_empty(),
+        "compiled persona profile should be populated"
+    );
     assert!(episodic.episode_count("personal") >= 5);
 
     // Preference query surfaces allergy fact #1.

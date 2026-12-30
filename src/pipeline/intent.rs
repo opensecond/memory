@@ -300,8 +300,7 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
                     .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
         });
 
-    let temporal_or_update =
-        has_iso_date || TEMPORAL_UPDATE_CUES.iter().any(|c| lower.contains(c));
+    let temporal_or_update = has_iso_date || TEMPORAL_UPDATE_CUES.iter().any(|c| lower.contains(c));
     let preference_or_persona = PREFERENCE_PERSONA_CUES.iter().any(|c| lower.contains(c));
     let multihop_or_summary = MULTIHOP_SUMMARY_CUES.iter().any(|c| lower.contains(c));
     let procedural = PROCEDURAL_CUES.iter().any(|c| lower.contains(c));
