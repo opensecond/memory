@@ -12,9 +12,11 @@ readme = "README.md"
 [[bin]]
 name = "opensecond-memory"
 path = "src/main.rs"
+required-features = ["sqlite"]
 
 [features]
-default = []
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
 postgres = ["dep:sqlx"]
 
 [dependencies]
@@ -25,7 +27,7 @@ opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "f8e
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["bundled"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

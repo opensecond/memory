@@ -56,6 +56,7 @@ pub enum MemoryError {
     Io(#[from] std::io::Error),
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for MemoryError {
     fn from(err: rusqlite::Error) -> Self {
         Self::Storage(err.to_string())
