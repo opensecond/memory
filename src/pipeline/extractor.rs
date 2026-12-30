@@ -43,7 +43,7 @@ impl ExtractorConfig {
             url: url.into(),
             model: model.into(),
             api_key: None,
-            max_input_chars: 6_000,
+            max_input_chars: 2_800,
             timeout_secs: 30,
         }
     }
@@ -197,7 +197,7 @@ Return STRICT JSON matching this exact schema (no markdown fences, no commentary
 Rules:
 - Always tag concrete items with their broad parent category (e.g. monstera/fern -> category \"plant\"; blazer/boots/shirt -> category \"clothing\"; Gundam/Spitfire -> category \"model kit / hobby\"; migraine/scoliosis/surgery -> category \"health\").
 - Mark \"is_update\": true whenever someone changes jobs, moves, updates a personal record, retires, changes income/health status, or asks to forget an old preference.
-- Extract at most 10 high-signal facts and at most 6 high-signal traits. If nothing concrete is present, return {\"facts\":[],\"traits\":[]}.";
+- Extract at most 6 high-signal facts and at most 4 high-signal traits. Keep each fact under 20 words. If nothing concrete is present, return {\"facts\":[],\"traits\":[]}.";
 
 impl HttpFactExtractor {
     /// Builds an [`HttpFactExtractor`] from [`ExtractorConfig`].
@@ -263,7 +263,7 @@ impl HttpFactExtractor {
         let body = json!({
             "model": self.model,
             "temperature": 0.0,
-            "max_tokens": 512,
+            "max_tokens": 280,
             "messages": [
                 {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
                 {"role": "user", "content": user_msg}
@@ -321,8 +321,8 @@ fn condense_for_extraction(transcript: &str, max_chars: usize) -> String {
             continue;
         }
         let lower = t.to_ascii_lowercase();
-        let line_slice: String = if lower.starts_with("assistant:") && t.chars().count() > 260 {
-            format!("{}...", t.chars().take(260).collect::<String>())
+        let line_slice: String = if lower.starts_with("assistant:") && t.chars().count() > 120 {
+            format!("{}...", t.chars().take(120).collect::<String>())
         } else {
             t.to_owned()
         };
