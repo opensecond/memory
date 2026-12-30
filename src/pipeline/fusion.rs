@@ -246,11 +246,11 @@ impl FusionPolicy for AdaptiveHybridFusion {
                     0.0
                 };
                 let raw_bonus = if max_raw >= 4.5 {
-                    ((max_raw - 4.5) / (15.0 + max_raw)).clamp(0.0, 0.45)
+                    (0.85 * ((max_raw - 4.5) / (14.0 + max_raw))).clamp(0.0, 0.78)
                 } else {
                     0.0
                 };
-                (0.72 * top + 0.28 * mean + agree_bonus + raw_bonus).min(1.65)
+                (0.76 * top + 0.24 * mean + agree_bonus + raw_bonus).min(2.10)
             };
             lexical_scores.insert(fid, blended);
         }

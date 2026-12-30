@@ -135,6 +135,7 @@ impl HttpReranker {
     /// # Errors
     ///
     /// Returns [`MemoryError::Embedding`] if the endpoint is unreachable or returns an invalid body.
+    #[allow(clippy::too_many_lines)]
     pub async fn rerank_hits(
         &self,
         query: &str,
@@ -144,13 +145,31 @@ impl HttpReranker {
             return Ok(hits);
         }
         let window = hits.len().min(self.max_candidates);
+        // Protect 512-token cross-encoders when the query itself is long (e.g. paragraph-length
+        // prompts): keep both leading and trailing query context and dynamically size doc budget
+        // so `query + document` never overflows the cross-encoder window.
+        let q_char_len = query.chars().count();
+        let rerank_query: String = if q_char_len > 700 {
+            let head: String = query.chars().take(350).collect();
+            let tail: String = query
+                .chars()
+                .skip(q_char_len.saturating_sub(350))
+                .collect();
+            format!("{head} ... {tail}")
+        } else {
+            query.to_owned()
+        };
+        let doc_budget = 1_650_usize
+            .saturating_sub(rerank_query.chars().count())
+            .clamp(500, 1_400);
+
         let documents: Vec<String> = hits[..window]
             .iter()
             .map(|h| {
-                // Focus long transcripts to <= 1,400 chars so 512-token cross-encoders never clip
-                // buried needles past their context limit.
-                let body = if h.fact.value.chars().count() > 1_400 {
-                    extract_focused_passage(query, &h.fact.value, 1_400)
+                // Focus long transcripts to <= doc_budget chars so 512-token cross-encoders never
+                // clip buried needles past their context limit.
+                let body = if h.fact.value.chars().count() > doc_budget {
+                    extract_focused_passage(query, &h.fact.value, doc_budget)
                 } else {
                     h.fact.value.clone()
                 };
@@ -159,7 +178,7 @@ impl HttpReranker {
             .collect();
 
         let mut body = json!({
-            "query": query,
+            "query": rerank_query,
             "documents": documents,
         });
         if let Some(model) = &self.model {
@@ -223,13 +242,52 @@ impl HttpReranker {
             .flatten()
             .any(|&s| !(0.0..=1.0).contains(&s));
 
-        for (hit, sc) in hits[..window].iter_mut().zip(scores) {
-            if let Some(rel) = sc {
-                hit.score = if has_raw_logits {
-                    1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())
-                } else {
-                    rel
-                };
+        let ce_probs: Vec<Option<f64>> = scores
+            .iter()
+            .map(|sc| {
+                sc.map(|rel| {
+                    if has_raw_logits {
+                        1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())
+                    } else {
+                        rel
+                    }
+                })
+            })
+            .collect();
+
+        if has_raw_logits {
+            let max_ce = ce_probs.iter().flatten().copied().fold(0.0_f64, f64::max);
+            let min_ce = ce_probs.iter().flatten().copied().fold(1.0_f64, f64::min);
+            let spread = (max_ce - min_ce).clamp(0.0, 1.0);
+            let max_stage1 = hits[..window]
+                .iter()
+                .map(|h| h.score)
+                .fold(0.0_f64, f64::max)
+                .max(1e-6);
+            // Confidence-adaptive Stage-1 + Stage-2 fusion:
+            // - If the cross-encoder rejects EVERY candidate (max_ce < 0.08), preserve raw ce_prob
+            //   so post-rerank abstention gates fire cleanly on unanswerable queries.
+            // - On concise natural-language queries (<= 240 chars) with wide cross-encoder spread,
+            //   cross-encoder dominates (up to 0.86).
+            // - On long paragraph-length prompts (> 240 chars) or flat/uncertain logits, cap
+            //   ce_weight so 512-token cross-encoders preserve strong Stage-1 lexical+vector needles.
+            let max_ce_weight = if q_char_len > 240 { 0.35 } else { 0.86 };
+            let ce_weight = (0.30 + 1.05 * spread).clamp(0.30, max_ce_weight);
+            for (hit, maybe_ce) in hits[..window].iter_mut().zip(ce_probs) {
+                if let Some(ce) = maybe_ce {
+                    if max_ce < 0.08 {
+                        hit.score = ce;
+                    } else {
+                        let s1_norm = (hit.score / max_stage1).clamp(0.0, 1.0);
+                        hit.score = ce_weight * ce + (1.0 - ce_weight) * s1_norm;
+                    }
+                }
+            }
+        } else {
+            for (hit, maybe_ce) in hits[..window].iter_mut().zip(ce_probs) {
+                if let Some(rel) = maybe_ce {
+                    hit.score = rel;
+                }
             }
         }
 
