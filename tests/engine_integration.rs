@@ -632,3 +632,57 @@ fn deferred_cognition_flush_and_large_batch_ingest_preserve_grounding_and_revisi
     assert_eq!(r2.outcome, "superseded");
     assert_eq!(r2.superseded_fact_ids.len(), 1);
 }
+
+#[test]
+fn long_natural_language_query_filters_stopwords_and_ranks_exact_needle_first() {
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+
+    // Seed 20 distractor facts with common English words.
+    for i in 0..20_i64 {
+        engine
+            .remember_at(
+                RememberRequest {
+                    subject: Some(format!("note-{i}")),
+                    title: Some(format!("Meeting note {i}")),
+                    value: format!(
+                        "In the third quarter roadmap meeting Sarah talked about the deployment schedule item {i}"
+                    ),
+                    ..Default::default()
+                },
+                DAY0 + i * 100,
+            )
+            .unwrap();
+    }
+
+    // Seed an older exact needle whose unique identifier appears late in a 25+ word question.
+    let needle = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("phoenix-db".to_owned()),
+                title: Some("Phoenix database migration".to_owned()),
+                value: "Code name ZX-9941 was assigned to the Phoenix database migration."
+                    .to_owned(),
+                ..Default::default()
+            },
+            DAY0 - 10 * DAY,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "In the meeting about the third quarter product roadmap where Sarah talked about the deployment schedule, what was the exact code name ZX-9941 for the Phoenix database migration?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 5 * DAY,
+            None,
+        )
+        .unwrap();
+
+    let top = resp.hits.first().expect("expected non-empty recall hits");
+    assert_eq!(
+        top.fact.id, needle.fact.id,
+        "exact older needle must rank #1 despite stopwords and recency"
+    );
+}

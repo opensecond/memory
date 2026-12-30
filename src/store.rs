@@ -514,7 +514,7 @@ impl MemoryEngine {
             candidate_ids.insert(id.clone());
         }
         for (id, score) in &embedding_scores {
-            if *score > 0.25 {
+            if *score >= 0.40 {
                 candidate_ids.insert(id.clone());
             }
         }
@@ -571,8 +571,9 @@ impl MemoryEngine {
                 .map_or((None, opensecond_mnemonic::ConceptHealth::New), |st| {
                     evaluate_retention(st, now_secs, &self.queue_policy)
                 });
-            let retention_weight = 0.65 + 0.35 * r.unwrap_or(0.8);
-            let emb_contrib = emb.unwrap_or(0.0).max(0.0) * if used_embeddings { 0.9 } else { 0.0 };
+            let retention_weight = 0.88 + 0.12 * r.unwrap_or(0.8);
+            let emb_contrib =
+                emb.unwrap_or(0.0).max(0.0) * if used_embeddings { 1.05 } else { 0.0 };
             let base = lex * 1.0
                 + emb_contrib
                 + graph_act * 0.75
@@ -1764,6 +1765,27 @@ impl MemoryEngine {
         Ok(())
     }
 
+    /// Stores or updates a precomputed embedding vector for an existing fact.
+    ///
+    /// Useful for batch indexing pipelines and local embedding caches that compute vectors
+    /// outside [`Self::remember`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or SQLite failure.
+    pub fn set_fact_embedding(
+        &self,
+        fact_id: &str,
+        space_opt: Option<&str>,
+        model: &str,
+        vec: &[f32],
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        self.policy.check_write()?;
+        let space = self.policy.resolve_space(space_opt)?;
+        self.store_embedding(fact_id, &space, model, vec, now_secs)
+    }
+
     fn store_embedding(
         &self,
         fact_id: &str,
@@ -1815,26 +1837,29 @@ impl MemoryEngine {
         include_superseded: bool,
     ) -> Result<BTreeMap<String, f64>, MemoryError> {
         let mut out = BTreeMap::new();
-        let fts_expr = build_fts_query(query);
-        if let Some(expr) = fts_expr {
-            let mut stmt = self.conn.prepare(
-                "SELECT fact_id, bm25(facts_fts) AS rank
-                 FROM facts_fts
-                 WHERE facts_fts MATCH ?1 AND space = ?2
-                 ORDER BY rank ASC
-                 LIMIT 50",
-            )?;
-            let mut rows = stmt.query(params![expr, space])?;
-            while let Some(row) = rows.next()? {
-                let id: String = row.get(0)?;
-                let bm25_val: f64 = row.get(1)?;
-                // SQLite bm25() returns smaller/more-negative numbers for better matches.
-                let score = if bm25_val < 0.0 {
-                    let mag = (-bm25_val).max(0.0);
-                    (0.55 + 0.45 * (mag / (1.0 + mag))).clamp(0.55, 1.0)
-                } else {
-                    (1.0 / (1.0 + bm25_val.clamp(0.0, 100.0))).clamp(0.05, 1.0)
-                };
+        let mut raw_hits: Vec<(String, f64)> = Vec::new();
+        if let Some(expr) = build_fts_query(query, false) {
+            raw_hits = self.run_fts_query(&expr, space)?;
+        }
+        // Prefix fallback for autocomplete / partial stems when exact tokens match nothing.
+        if raw_hits.is_empty()
+            && let Some(prefix_expr) = build_fts_query(query, true)
+        {
+            raw_hits = self.run_fts_query(&prefix_expr, space)?;
+        }
+
+        if !raw_hits.is_empty() {
+            let max_mag = raw_hits
+                .iter()
+                .map(|(_, m)| *m)
+                .fold(0.0_f64, f64::max)
+                .max(1e-6);
+            for (id, mag) in raw_hits {
+                // Preserve wide BM25 separation on large corpora while keeping strong
+                // seed scores on small spaces where raw IDF magnitudes are small.
+                let rel = (mag / max_mag).clamp(0.0, 1.0);
+                let abs = (mag / (6.0 + mag)).clamp(0.0, 1.0);
+                let score = (0.65 * rel + 0.35 * abs).clamp(0.05, 1.0);
                 out.insert(id, score);
             }
         }
@@ -1864,6 +1889,30 @@ impl MemoryEngine {
             }
         }
         Ok(out)
+    }
+
+    fn run_fts_query(&self, expr: &str, space: &str) -> Result<Vec<(String, f64)>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fact_id, bm25(facts_fts, 0.0, 0.0, 1.4, 1.2, 0.5, 1.0, 1.2) AS rank
+             FROM facts_fts
+             WHERE facts_fts MATCH ?1 AND space = ?2
+             ORDER BY rank ASC
+             LIMIT 100",
+        )?;
+        let mut rows = stmt.query(params![expr, space])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let bm25_val: f64 = row.get(1)?;
+            // SQLite bm25() returns smaller/more-negative numbers for stronger matches.
+            let mag = if bm25_val < 0.0 {
+                (-bm25_val).max(0.0)
+            } else {
+                (1.0 / (1.0 + bm25_val.clamp(0.0, 100.0))).clamp(0.01, 1.0)
+            };
+            hits.push((id, mag));
+        }
+        Ok(hits)
     }
 
     fn recent_fact_ids(
@@ -2489,25 +2538,203 @@ fn row_to_history(r: &rusqlite::Row<'_>) -> rusqlite::Result<RevisionHistoryEntr
     })
 }
 
-fn build_fts_query(raw: &str) -> Option<String> {
-    let mut terms = Vec::new();
+const MAX_FTS_TERMS: usize = 48;
+
+const FTS_STOPWORDS: &[&str] = &[
+    "a",
+    "about",
+    "above",
+    "after",
+    "again",
+    "all",
+    "also",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "but",
+    "by",
+    "can",
+    "could",
+    "describe",
+    "did",
+    "do",
+    "does",
+    "doing",
+    "down",
+    "during",
+    "each",
+    "explain",
+    "few",
+    "find",
+    "for",
+    "from",
+    "further",
+    "give",
+    "had",
+    "has",
+    "have",
+    "having",
+    "he",
+    "her",
+    "here",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "itself",
+    "just",
+    "know",
+    "me",
+    "more",
+    "most",
+    "my",
+    "myself",
+    "no",
+    "nor",
+    "not",
+    "now",
+    "of",
+    "off",
+    "on",
+    "once",
+    "only",
+    "or",
+    "other",
+    "our",
+    "ours",
+    "out",
+    "over",
+    "own",
+    "please",
+    "same",
+    "she",
+    "should",
+    "so",
+    "some",
+    "such",
+    "tell",
+    "than",
+    "that",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "us",
+    "very",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "will",
+    "with",
+    "would",
+    "you",
+    "your",
+    "yours",
+    "yourself",
+];
+
+fn is_fts_stopword(token: &str) -> bool {
+    FTS_STOPWORDS.binary_search(&token).is_ok()
+}
+
+fn build_fts_query(raw: &str, prefix_mode: bool) -> Option<String> {
+    let mut content_terms: Vec<String> = Vec::new();
+    let mut fallback_terms: Vec<String> = Vec::new();
+    let mut seen_content = BTreeSet::new();
+    let mut seen_fallback = BTreeSet::new();
+
     for part in raw.split(|c: char| !c.is_alphanumeric() && c != '_') {
         let clean = part.trim();
         if clean.len() < 2 {
             continue;
         }
         let lower = clean.to_ascii_lowercase();
-        let escaped = lower.replace('"', "\"\"");
-        terms.push(format!("\"{escaped}\"*"));
-        if terms.len() >= 16 {
-            break;
+        if seen_fallback.insert(lower.clone()) {
+            fallback_terms.push(lower.clone());
+        }
+        if !is_fts_stopword(&lower) && seen_content.insert(lower.clone()) {
+            content_terms.push(lower);
         }
     }
-    if terms.is_empty() {
-        None
+
+    let mut chosen = if content_terms.is_empty() {
+        fallback_terms
     } else {
-        Some(terms.join(" OR "))
+        content_terms
+    };
+    if chosen.is_empty() {
+        return None;
     }
+
+    // If a query has > MAX_FTS_TERMS unique content terms, prioritize specific/rare tokens
+    // (numeric identifiers, longer terms) before truncating.
+    if chosen.len() > MAX_FTS_TERMS {
+        chosen.sort_by(|a, b| {
+            let a_num = a.chars().any(|c| c.is_ascii_digit());
+            let b_num = b.chars().any(|c| c.is_ascii_digit());
+            b_num
+                .cmp(&a_num)
+                .then_with(|| b.len().cmp(&a.len()))
+                .then_with(|| a.cmp(b))
+        });
+        chosen.truncate(MAX_FTS_TERMS);
+    }
+
+    let use_prefix = prefix_mode || (chosen.len() <= 2 && chosen.iter().all(|t| t.len() >= 3));
+    let terms: Vec<String> = chosen
+        .into_iter()
+        .map(|t| {
+            let escaped = t.replace('"', "\"\"");
+            if use_prefix && escaped.len() >= 3 {
+                format!("\"{escaped}\"*")
+            } else {
+                format!("\"{escaped}\"")
+            }
+        })
+        .collect();
+    Some(terms.join(" OR "))
 }
 
 fn embedding_text(fact: &FactRecord) -> String {
