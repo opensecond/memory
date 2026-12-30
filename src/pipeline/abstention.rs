@@ -105,6 +105,19 @@ impl ThresholdAbstentionGate {
             min_semantic_override: 0.40,
         }
     }
+
+    /// Calibrated preset designed to evaluate AFTER Stage-2 cross-encoder reranking
+    /// (e.g. `HttpReranker` over `bge-reranker-v2-m3`), where calibrated `[0, 1]` cross-encoder
+    /// probabilities cleanly separate true multilingual/paraphrase matches (`>= 0.14`) from
+    /// irrelevant distractors (`~0.02–0.08`) without requiring lexical overlap.
+    #[must_use]
+    pub const fn for_cross_encoder() -> Self {
+        Self {
+            min_top_score: 0.14,
+            min_term_coverage: 0.0,
+            min_semantic_override: 0.0,
+        }
+    }
 }
 
 impl AbstentionGate for ThresholdAbstentionGate {

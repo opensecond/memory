@@ -444,6 +444,55 @@ pub fn pack_recall_snippets(
     max_total_chars: usize,
     per_hit_cap: usize,
 ) -> Vec<PackedMemorySnippet> {
+    pack_recall_snippets_inner(query, hits, persona_profile, false, max_total_chars, per_hit_cap)
+}
+
+/// Variant of [`pack_recall_snippets`] that preserves the caller's pre-ranked `persona_profile`
+/// order (e.g. from [`crate::pipeline::HttpReranker::rerank_persona_signals`]) verbatim inside
+/// the `[Compiled Living Persona — Space Profile]` header.
+#[must_use]
+pub fn pack_recall_snippets_ranked(
+    query: &str,
+    hits: &[RecallHit],
+    ranked_persona: Option<&[PersonaSignal]>,
+    max_total_chars: usize,
+    per_hit_cap: usize,
+) -> Vec<PackedMemorySnippet> {
+    pack_recall_snippets_inner(query, hits, ranked_persona, true, max_total_chars, per_hit_cap)
+}
+
+fn format_persona_header_ordered(profile: &[PersonaSignal], max_chars: usize) -> Option<String> {
+    if profile.is_empty() || max_chars < 80 {
+        return None;
+    }
+    let mut out = String::from("[Compiled Living Persona — Space Profile]\n");
+    let mut seen_excerpts: BTreeSet<&str> = BTreeSet::new();
+    let mut added = 0_usize;
+    for sig in profile {
+        if !seen_excerpts.insert(sig.excerpt.as_str()) {
+            continue;
+        }
+        let line = format!("- ({:?}) {}\n", sig.kind, sig.excerpt);
+        if out.chars().count() + line.chars().count() > max_chars {
+            break;
+        }
+        out.push_str(&line);
+        added += 1;
+        if added >= 10 {
+            break;
+        }
+    }
+    (added > 0).then_some(out.trim_end().to_owned())
+}
+
+fn pack_recall_snippets_inner(
+    query: &str,
+    hits: &[RecallHit],
+    persona_profile: Option<&[PersonaSignal]>,
+    persona_pre_ranked: bool,
+    max_total_chars: usize,
+    per_hit_cap: usize,
+) -> Vec<PackedMemorySnippet> {
     if hits.is_empty() || max_total_chars == 0 {
         return Vec::new();
     }
@@ -452,8 +501,16 @@ pub fn pack_recall_snippets(
     let mut used_chars = 0_usize;
 
     if let Some(profile) = persona_profile {
-        let persona_budget = (max_total_chars / 8).clamp(400, 1_400);
-        if let Some(header) = format_persona_header(query, profile, persona_budget) {
+        let persona_budget = (max_total_chars / 7).clamp(400, 1_800);
+        let header = if persona_pre_ranked {
+            classify_query_intent(query)
+                .preference_or_persona
+                .then(|| format_persona_header_ordered(profile, persona_budget))
+                .flatten()
+        } else {
+            format_persona_header(query, profile, persona_budget)
+        };
+        if let Some(header) = header {
             used_chars += header.chars().count();
             out.push(PackedMemorySnippet {
                 fact_id: "living_persona".to_owned(),

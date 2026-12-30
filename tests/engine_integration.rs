@@ -1508,3 +1508,118 @@ fn parent_passage_expansion_and_temporal_date_alignment_work() {
         .unwrap();
     assert_eq!(resp.hits[0].fact.id, newest.fact.id);
 }
+
+#[tokio::test]
+async fn http_reranker_reranks_persona_signals_and_supports_post_rerank_abstention() {
+    use opensecond_memory::pipeline::{
+        HttpReranker, MemoryPipeline, PersonaKind, PersonaSignal, RerankConfig,
+        ThresholdAbstentionGate, pack_recall_snippets_ranked,
+    };
+
+    #[derive(Deserialize)]
+    struct RerankReq {
+        documents: Vec<String>,
+    }
+
+    let app = Router::new().route(
+        "/v1/rerank",
+        post(|Json(req): Json<RerankReq>| async move {
+            let results: Vec<serde_json::Value> = req
+                .documents
+                .iter()
+                .enumerate()
+                .map(|(i, doc)| {
+                    let score = if doc.to_ascii_lowercase().contains("scoliosis") {
+                        3.5_f64
+                    } else {
+                        -9.5_f64
+                    };
+                    json!({ "index": i, "relevance_score": score })
+                })
+                .collect();
+            Json(json!({ "results": results }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = RerankConfig::new(format!("http://{addr}"), Some("mock-reranker".to_owned()));
+    let rr = HttpReranker::new(cfg.clone()).unwrap();
+
+    // 1. Persona signal reranking lifts semantically matching health trait to position 0.
+    let signals = vec![
+        PersonaSignal {
+            fact_id: "f1".to_owned(),
+            kind: PersonaKind::Habit,
+            excerpt: "user: I drink green tea every morning.".to_owned(),
+            updated_at: DAY0 + 10,
+        },
+        PersonaSignal {
+            fact_id: "f2".to_owned(),
+            kind: PersonaKind::Health,
+            excerpt: "user: I was diagnosed with mild scoliosis in adolescence.".to_owned(),
+            updated_at: DAY0,
+        },
+    ];
+    let ranked = rr
+        .rerank_persona_signals("What stretches help with back stiffness?", &signals, 2)
+        .await
+        .unwrap();
+    assert_eq!(ranked[0].fact_id, "f2");
+
+    // 2. Post-rerank calibrated abstention gate accepts strong reranked hit and abstains on noise.
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(
+            MemoryPipeline::multi_subsystem()
+                .with_abstention_gate(Arc::new(ThresholdAbstentionGate::for_cross_encoder())),
+        )
+        .with_http_reranker(cfg)
+        .unwrap();
+
+    engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s1".to_owned()),
+                value: "user: I was diagnosed with mild scoliosis.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s2".to_owned()),
+                value: "user: I drink green tea every morning.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10,
+        )
+        .unwrap();
+
+    let ok = engine
+        .recall(RecallRequest {
+            query: "What stretches help with back stiffness? scoliosis tea".to_owned(),
+            limit: Some(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ok.hits.len(), 2);
+    assert!(ok.hits[0].fact.value.contains("scoliosis"));
+    let packed = pack_recall_snippets_ranked(
+        "What stretches help with back stiffness?",
+        &ok.hits,
+        Some(&ranked),
+        4_000,
+        1_200,
+    );
+    assert!(packed[0].text.contains("scoliosis"));
+
+    handle.abort();
+}

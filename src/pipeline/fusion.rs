@@ -226,9 +226,9 @@ impl FusionPolicy for AdaptiveHybridFusion {
             }
         }
 
-        // Combine lexical scores: exact identity when 1 lexical retriever is active;
-        // when multiple lexical retrievers (e.g. FTS5 + Okapi BM25) cooperate, blend by
-        // max + mean + agreement while granting a confidence boost to strong exact-IDF hits.
+        // Combine lexical scores: preserve exact single-retriever needle fidelity (e.g. Okapi BM25
+        // on arbitrarily long natural-language queries) without penalizing single-retriever hits,
+        // while granting a modest consensus tie-breaker and raw-IDF boost for rare needles.
         let mut lexical_scores: BTreeMap<String, f64> = BTreeMap::new();
         for (fid, mut vals) in lexical_hits {
             vals.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -237,20 +237,17 @@ impl FusionPolicy for AdaptiveHybridFusion {
             let blended = if lexical_retriever_count == 1 {
                 top
             } else {
-                #[allow(clippy::cast_precision_loss)]
-                let mean =
-                    vals.iter().map(|(s, _)| *s).sum::<f64>() / (lexical_retriever_count as f64);
                 let agree_bonus = if vals.len() >= 2 {
-                    0.14 * vals[1].0
+                    0.08 * vals[1].0
                 } else {
                     0.0
                 };
-                let raw_bonus = if max_raw >= 5.0 {
-                    ((max_raw - 5.0) / (16.0 + max_raw)).clamp(0.0, 0.45)
+                let raw_bonus = if max_raw >= 4.0 {
+                    ((max_raw - 4.0) / (14.0 + max_raw)).clamp(0.0, 0.48)
                 } else {
                     0.0
                 };
-                (0.60 * top + 0.40 * mean + agree_bonus + raw_bonus).min(1.65)
+                (top + agree_bonus + raw_bonus).min(1.65)
             };
             lexical_scores.insert(fid, blended);
         }

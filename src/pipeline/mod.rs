@@ -38,7 +38,7 @@ pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, Threshold
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
     PackedMemorySnippet, expand_parent_passage, extract_focused_passage, format_persona_header,
-    pack_recall_snippets, split_turn_chunks,
+    pack_recall_snippets, pack_recall_snippets_ranked, split_turn_chunks,
 };
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
@@ -263,6 +263,26 @@ impl MemoryPipeline {
     pub fn with_fusion(mut self, fusion: Arc<dyn FusionPolicy>) -> Self {
         self.fusion = fusion;
         self
+    }
+
+    /// Returns the registered final-stage abstention gate's identifier.
+    #[must_use]
+    pub fn abstention_gate_id(&self) -> &str {
+        self.abstention_gate.id()
+    }
+
+    /// Evaluates the registered final-stage abstention gate directly on `hits` (used after async
+    /// Stage-2 HTTP reranking so cross-encoder scores inform abstention decisions).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] if the gate fails.
+    pub fn evaluate_abstention(
+        &self,
+        ctx: &RecallContext<'_>,
+        hits: Vec<RecallHit>,
+    ) -> Result<AbstentionDecision, MemoryError> {
+        self.abstention_gate.evaluate(ctx, hits)
     }
 
     /// Replaces the active [`FusionPolicy`].

@@ -604,7 +604,18 @@ impl MemoryEngine {
         } else {
             None
         };
-        let mut resp = self.recall_at(req, now_secs, query_vec.as_deref())?;
+        let mut resp = if self.http_reranker.is_some() {
+            // Defer abstention gating until AFTER Stage-2 cross-encoder reranking so multilingual
+            // and paraphrase candidates are scored by the cross-encoder before abstention checks.
+            let gate_id = self.pipeline.abstention_gate_id().to_owned();
+            let prev_gate_mode = self.pipeline.mode(&gate_id);
+            self.pipeline.set_mode(&gate_id, ModuleMode::Off);
+            let res = self.recall_at(req.clone(), now_secs, query_vec.as_deref());
+            self.pipeline.set_mode(&gate_id, prev_gate_mode);
+            res?
+        } else {
+            self.recall_at(req.clone(), now_secs, query_vec.as_deref())?
+        };
         if let Some(reranker) = self.http_reranker.clone()
             && !resp.query.is_empty()
             && resp.hits.len() > 1
@@ -615,6 +626,23 @@ impl MemoryEngine {
                 }
                 Err(err) => {
                     tracing::warn!("optional HTTP reranker failed: {err}");
+                }
+            }
+            if self.pipeline.mode(self.pipeline.abstention_gate_id()) == ModuleMode::Active {
+                let space = self.policy.resolve_space(req.space.as_deref())?;
+                let ctx = RecallContext {
+                    space: &space,
+                    query: resp.query.trim(),
+                    limit: req.limit.unwrap_or(10).clamp(1, 100),
+                    graph_hops: req.graph_hops.unwrap_or(1).min(3),
+                    include_superseded: req.include_superseded,
+                    now_secs,
+                    query_embedding: query_vec.as_deref(),
+                };
+                if let crate::pipeline::AbstentionDecision::Abstain { .. } =
+                    self.pipeline.evaluate_abstention(&ctx, resp.hits.clone())?
+                {
+                    resp.hits.clear();
                 }
             }
         }
