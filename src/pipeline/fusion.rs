@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::error::MemoryError;
 use crate::pipeline::context::{RecallContext, RetrieverOutput, SignalKind, StoreView};
+use crate::pipeline::intent::classify_query_intent;
 use crate::types::{FactStatus, RecallHit};
 
 /// Plug-and-play rank/score fusion strategy combining outputs from all active retrievers
@@ -51,6 +52,9 @@ pub struct AdaptiveHybridFusion {
     pub retention_slope: f64,
     /// Additive bonus for pinned facts.
     pub pin_bonus: f64,
+    /// Enable bilingual intent-aware weighting for temporal/update, preference/persona, and
+    /// multi-hop/summary queries (default `true`).
+    pub use_intent_routing: bool,
 }
 
 impl Default for AdaptiveHybridFusion {
@@ -64,6 +68,7 @@ impl Default for AdaptiveHybridFusion {
             retention_base: 0.88,
             retention_slope: 0.12,
             pin_bonus: 0.10,
+            use_intent_routing: true,
         }
     }
 }
@@ -172,6 +177,36 @@ impl FusionPolicy for AdaptiveHybridFusion {
             }
         }
 
+        let intent = classify_query_intent(ctx.query);
+        let (eff_ret_base, eff_ret_slope, eff_graph_weight, eff_custom_weight) =
+            if self.use_intent_routing {
+                let (rb, rs) = if intent.temporal_or_update {
+                    (0.78, 0.22)
+                } else {
+                    (self.retention_base, self.retention_slope)
+                };
+                let gw = if intent.multihop_or_summary {
+                    self.graph_weight * 1.25
+                } else {
+                    self.graph_weight
+                };
+                let cw = if intent.preference_or_persona {
+                    self.custom_weight * 1.35
+                } else if intent.multihop_or_summary || intent.temporal_or_update {
+                    self.custom_weight * 1.15
+                } else {
+                    self.custom_weight
+                };
+                (rb, rs, gw, cw)
+            } else {
+                (
+                    self.retention_base,
+                    self.retention_slope,
+                    self.graph_weight,
+                    self.custom_weight,
+                )
+            };
+
         let mut hits = Vec::with_capacity(candidate_ids.len());
         for id in candidate_ids {
             let Some(fact) = store.get_fact(ctx.space, &id)? else {
@@ -188,7 +223,7 @@ impl FusionPolicy for AdaptiveHybridFusion {
             let custom = custom_scores.get(&id).copied().unwrap_or(0.0);
             let (r, health) = store.retention_for(ctx.space, &id, ctx.now_secs)?;
 
-            let retention_weight = self.retention_base + self.retention_slope * r.unwrap_or(0.8);
+            let retention_weight = eff_ret_base + eff_ret_slope * r.unwrap_or(0.8);
             let emb_contrib = emb.unwrap_or(0.0).max(0.0)
                 * if used_embeddings {
                     self.semantic_weight
@@ -197,8 +232,8 @@ impl FusionPolicy for AdaptiveHybridFusion {
                 };
             let base = lex * self.lexical_weight
                 + emb_contrib
-                + graph_act * self.graph_weight
-                + custom * self.custom_weight
+                + graph_act * eff_graph_weight
+                + custom * eff_custom_weight
                 + if ctx.query.is_empty() { 0.1 } else { 0.0 };
             let pin = if fact.pinned { self.pin_bonus } else { 0.0 };
             let final_score = (base + pin) * retention_weight;

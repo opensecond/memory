@@ -19,8 +19,11 @@ pub mod abstention;
 pub mod bm25;
 pub mod context;
 pub mod entity_graph;
+pub mod episodic;
 pub mod fusion;
 pub mod ingest;
+pub mod intent;
+pub mod persona;
 pub mod rerank;
 pub mod retrievers;
 
@@ -37,8 +40,11 @@ pub use crate::pipeline::context::{
     RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView,
 };
 pub use crate::pipeline::entity_graph::{EntityGraphConfig, EntityGraphSubsystem};
+pub use crate::pipeline::episodic::{EpisodeSummary, EpisodicSubsystem};
 pub use crate::pipeline::fusion::{AdaptiveHybridFusion, FusionPolicy, WeightedRrfFusion};
 pub use crate::pipeline::ingest::IngestStage;
+pub use crate::pipeline::intent::{IntentProfile, QueryIntent, classify_query_intent};
+pub use crate::pipeline::persona::{PersonaKind, PersonaSignal, PersonaSubsystem};
 pub use crate::pipeline::rerank::{HttpReranker, PassThroughReranker, RerankConfig, Reranker};
 pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
@@ -126,18 +132,33 @@ impl MemoryPipeline {
 
     /// Builds the multi-subsystem cognitive pipeline combining:
     /// - `Fts5Retriever` (SQLite FTS5 BM25)
-    /// - `OkapiBm25Subsystem` (full-document Okapi BM25 without query-length truncation)
+    /// - `OkapiBm25Subsystem` (stopword-filtered full-document Okapi BM25)
     /// - `VectorRetriever` (optional dense embeddings)
     /// - `ConceptGraphRetriever` (explicit `concept_edges` spreading activation)
     /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with ADR 0052 lateral-inhibition multi-hop spreading)
+    /// - `PersonaSubsystem` (Living Persona Compiler for preferences, health, habits, and updates)
+    /// - `EpisodicSubsystem` (Hierarchical Episodic Consolidation for participants, dates, and decisions)
+    /// - Intent-aware `AdaptiveHybridFusion`
     pub fn multi_subsystem() -> Self {
         let bm25 = Arc::new(OkapiBm25Subsystem::default());
         let entity_graph = Arc::new(EntityGraphSubsystem::default());
+        let persona = Arc::new(PersonaSubsystem::default());
+        let episodic = Arc::new(EpisodicSubsystem::default());
         Self::default_standard()
             .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
             .with_retriever(bm25 as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&entity_graph) as Arc<dyn IngestStage>)
             .with_retriever(entity_graph as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
+            .with_retriever(persona as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
+            .with_retriever(episodic as Arc<dyn Retriever>)
+    }
+
+    /// Builds the full cognitive [`Self::multi_subsystem`] pipeline with the calibrated
+    /// [`ThresholdAbstentionGate`] enabled so unsupported queries cleanly abstain.
+    pub fn multi_subsystem_with_abstention() -> Self {
+        Self::multi_subsystem().with_abstention_gate(Arc::new(ThresholdAbstentionGate::calibrated()))
     }
 
     /// Builds an empty pipeline with no retrievers (useful for clean custom assembly).

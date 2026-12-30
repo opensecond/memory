@@ -1139,3 +1139,174 @@ async fn http_reranker_reorders_candidates_via_v1_rerank() {
 
     handle.abort();
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn persona_and_episodic_subsystems_boost_recall_and_scrub_on_forget() {
+    use opensecond_memory::pipeline::{
+        EpisodicSubsystem, IngestStage, MemoryPipeline, PersonaSubsystem, Retriever,
+    };
+
+    let persona = Arc::new(PersonaSubsystem::default());
+    let episodic = Arc::new(EpisodicSubsystem::default());
+    let pipeline = MemoryPipeline::default_standard()
+        .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
+        .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
+        .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
+        .with_retriever(Arc::clone(&episodic) as Arc<dyn Retriever>);
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(pipeline);
+
+    let allergy = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-1".to_owned()),
+                title: Some("[2025-01-12] dinner".to_owned()),
+                value: "user: I am severely allergic to peanuts and avoid spicy food.\nassistant: Noted.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let meeting = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-2".to_owned()),
+                title: Some("[2025-03-18] roadmap".to_owned()),
+                value: "Elena: We decided to ship the Q3 billing migration with Marcus as owner."
+                    .to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 60,
+        )
+        .unwrap();
+    // Add 4 background sessions so episodic consolidation activates (threshold >= 4).
+    for i in 0..4_i64 {
+        engine
+            .remember_at(
+                RememberRequest {
+                    subject: Some(format!("bg-{i}")),
+                    title: Some(format!("[2025-02-0{}] note", i + 1)),
+                    value: format!("Sam: General status check number {i} completed normally."),
+                    ..Default::default()
+                },
+                DAY0 + 120 + i * 60,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(persona.indexed_fact_count("personal"), 1);
+    assert!(!persona.compiled_profile("personal").is_empty(), "compiled persona profile should be populated");
+    assert!(episodic.episode_count("personal") >= 5);
+
+    // Preference query surfaces allergy fact #1.
+    let pref_resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "Can you recommend safe restaurant food for my diet allergy?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 500,
+            None,
+        )
+        .unwrap();
+    assert_eq!(pref_resp.hits[0].fact.id, allergy.fact.id);
+
+    // Multi-party episodic decision query surfaces Elena/Q3 migration #1.
+    let ep_resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "Summary of what Elena decided for Q3 billing?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 600,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ep_resp.hits[0].fact.id, meeting.fact.id);
+
+    // Mandatory on_forget scrubbing removes both from persona & episodic indexes immediately.
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: None,
+                fact_id: allergy.fact.id.clone(),
+                reason: Some("unlearn".to_owned()),
+            },
+            DAY0 + 700,
+        )
+        .unwrap();
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: None,
+                fact_id: meeting.fact.id.clone(),
+                reason: Some("unlearn".to_owned()),
+            },
+            DAY0 + 710,
+        )
+        .unwrap();
+    assert_eq!(persona.indexed_fact_count("personal"), 0);
+    assert!(
+        !episodic
+            .episodes("personal")
+            .iter()
+            .any(|e| e.fact_id == meeting.fact.id)
+    );
+}
+
+#[test]
+fn calibrated_abstention_gate_abstains_on_unsupported_queries_and_accepts_grounded_facts() {
+    use opensecond_memory::pipeline::MemoryPipeline;
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem_with_abstention());
+
+    engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("s-1".to_owned()),
+                value: "My favorite weekend hobby is hiking near Sintra in Portugal.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+
+    // Grounded query passes abstention gate cleanly.
+    let grounded = engine
+        .recall_at(
+            RecallRequest {
+                query: "What is my favorite weekend hobby in Portugal?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 60,
+            None,
+        )
+        .unwrap();
+    assert_eq!(grounded.hits.len(), 1);
+
+    // Unsupported query sharing only generic words ("favorite") MUST abstain cleanly.
+    let unsupported = engine
+        .recall_at(
+            RecallRequest {
+                query: "What is the name of my pet hamster and vintage violin?".to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 120,
+            None,
+        )
+        .unwrap();
+    assert!(
+        unsupported.hits.is_empty(),
+        "unsupported query must abstain cleanly, got {:?}",
+        unsupported.hits
+    );
+}
