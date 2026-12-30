@@ -59,6 +59,73 @@ fn extract_query_terms(query: &str) -> Vec<String> {
     terms.into_iter().collect()
 }
 
+/// Splits a long multi-turn transcript or document into overlapping turn-coherent sub-chunks
+/// bounded by `max_chunk_chars` Unicode characters (with `overlap_lines` shared context lines).
+///
+/// Short texts (`<= max_chunk_chars`) return a single chunk unchanged. Ideal for indexing long
+/// sessions so dense embeddings and lexical search locate isolated turns without diluting or
+/// truncating facts buried deep in a conversation.
+#[must_use]
+pub fn split_turn_chunks(
+    text: &str,
+    max_chunk_chars: usize,
+    overlap_lines: usize,
+) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let cap = max_chunk_chars.max(200);
+    if trimmed.chars().count() <= cap {
+        return vec![trimmed.to_owned()];
+    }
+
+    let lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() <= 1 {
+        let chars: Vec<char> = trimmed.chars().collect();
+        let stride = (cap * 80 / 100).max(100);
+        let mut chunks = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let end = (i + cap).min(chars.len());
+            chunks.push(chars[i..end].iter().collect());
+            if end >= chars.len() {
+                break;
+            }
+            i += stride;
+        }
+        return chunks;
+    }
+
+    let mut chunks = Vec::new();
+    let mut start = 0_usize;
+    while start < lines.len() {
+        let mut end = start;
+        let mut chars = 0_usize;
+        while end < lines.len() {
+            let l_len = lines[end].chars().count() + 1;
+            if end > start && chars + l_len > cap {
+                break;
+            }
+            chars += l_len;
+            end += 1;
+            if chars >= cap {
+                break;
+            }
+        }
+        let chunk = join_lines_capped(&lines[start..end], cap);
+        if !chunk.trim().is_empty() {
+            chunks.push(chunk);
+        }
+        if end >= lines.len() {
+            break;
+        }
+        let step_back = overlap_lines.min(end.saturating_sub(start + 1));
+        start = end.saturating_sub(step_back);
+    }
+    chunks
+}
+
 /// Extracts the highest-relevance contiguous passage(s) from `value` for `query` within
 /// `max_chars` Unicode characters, preserving complete lines/turns whenever possible.
 ///
@@ -175,41 +242,89 @@ fn best_line_window(
     char_budget: usize,
     exclude: Option<(usize, usize)>,
 ) -> (usize, usize, f64) {
-    let mut best = (0_usize, 1_usize, 0.0_f64);
     let n = lines.len();
-    for start in 0..n {
+    // Locate the highest-scoring peak line outside `exclude` and center the window around it
+    // so both preceding table headers / questions AND following answers remain intact.
+    let mut peak_idx: Option<usize> = None;
+    let mut peak_score = 0.0_f64;
+    for (i, &s) in scores.iter().enumerate() {
         if let Some((ex_s, ex_e)) = exclude
-            && start >= ex_s
-            && start < ex_e
+            && i >= ex_s
+            && i < ex_e
         {
             continue;
         }
-        let mut chars = 0_usize;
-        let mut acc = 0.0_f64;
-        let mut end = start;
-        while end < n {
-            if let Some((ex_s, ex_e)) = exclude
-                && end >= ex_s
-                && end < ex_e
-            {
-                break;
-            }
-            let line_len = lines[end].chars().count() + 1;
-            if end > start && chars + line_len > char_budget {
-                break;
-            }
-            chars += line_len;
-            acc += scores[end];
-            end += 1;
-            if chars >= char_budget {
-                break;
-            }
-        }
-        if acc > best.2 {
-            best = (start, end, acc);
+        if s > peak_score {
+            peak_score = s;
+            peak_idx = Some(i);
         }
     }
-    best
+    let Some(center) = peak_idx else {
+        return (0, 1.min(n), 0.0);
+    };
+
+    let mut start = center;
+    let mut end = center + 1;
+    let mut chars = lines[center].chars().count() + 1;
+    let mut acc = scores[center];
+    let back_target = (char_budget * 40) / 100;
+    let mut back_chars = 0_usize;
+
+    // Expand backward up to 40% of budget (captures preceding question / table header).
+    while start > 0 && back_chars < back_target && chars < char_budget {
+        let prev = start - 1;
+        if let Some((ex_s, ex_e)) = exclude
+            && prev >= ex_s
+            && prev < ex_e
+        {
+            break;
+        }
+        let l_len = lines[prev].chars().count() + 1;
+        if chars + l_len > char_budget {
+            break;
+        }
+        start = prev;
+        chars += l_len;
+        back_chars += l_len;
+        acc += scores[prev];
+    }
+
+    // Expand forward to fill remaining budget (captures complete answer / list items).
+    while end < n && chars < char_budget {
+        if let Some((ex_s, ex_e)) = exclude
+            && end >= ex_s
+            && end < ex_e
+        {
+            break;
+        }
+        let l_len = lines[end].chars().count() + 1;
+        if chars + l_len > char_budget {
+            break;
+        }
+        chars += l_len;
+        acc += scores[end];
+        end += 1;
+    }
+
+    // If forward hit EOF with budget left, fill backward further.
+    while start > 0 && chars < char_budget {
+        let prev = start - 1;
+        if let Some((ex_s, ex_e)) = exclude
+            && prev >= ex_s
+            && prev < ex_e
+        {
+            break;
+        }
+        let l_len = lines[prev].chars().count() + 1;
+        if chars + l_len > char_budget {
+            break;
+        }
+        start = prev;
+        chars += l_len;
+        acc += scores[prev];
+    }
+
+    (start, end, acc)
 }
 
 fn extract_single_line_window(query: &str, text: &str, max_chars: usize) -> String {

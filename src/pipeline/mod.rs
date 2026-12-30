@@ -38,6 +38,7 @@ pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, Threshold
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
     PackedMemorySnippet, extract_focused_passage, format_persona_header, pack_recall_snippets,
+    split_turn_chunks,
 };
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
@@ -47,7 +48,9 @@ pub use crate::pipeline::entity_graph::{EntityGraphConfig, EntityGraphSubsystem}
 pub use crate::pipeline::episodic::{EpisodeSummary, EpisodicSubsystem};
 pub use crate::pipeline::fusion::{AdaptiveHybridFusion, FusionPolicy, WeightedRrfFusion};
 pub use crate::pipeline::ingest::IngestStage;
-pub use crate::pipeline::intent::{IntentProfile, QueryIntent, classify_query_intent};
+pub use crate::pipeline::intent::{
+    IntentProfile, QueryIntent, classify_query_intent, decompose_query,
+};
 pub use crate::pipeline::persona::{PersonaKind, PersonaSignal, PersonaSubsystem};
 pub use crate::pipeline::rerank::{HttpReranker, PassThroughReranker, RerankConfig, Reranker};
 pub use crate::pipeline::retrievers::{
@@ -388,7 +391,9 @@ impl MemoryPipeline {
         let mut shadow_observations: Vec<ShadowObservation> = Vec::new();
         let mut used_embeddings = false;
 
-        // 1. Primary candidate generation.
+        // 1. Primary candidate generation (with automatic zero-I/O sub-query fan-out for
+        //    compound / multi-session queries so every sub-topic is represented).
+        let sub_queries = decompose_query(ctx.query);
         for retriever in self
             .retrievers
             .iter()
@@ -406,9 +411,40 @@ impl MemoryPipeline {
                     });
                 }
                 ModuleMode::Active => {
-                    let out = retriever.retrieve(ctx, store, &[])?;
+                    let mut out = retriever.retrieve(ctx, store, &[])?;
                     if out.used_embeddings {
                         used_embeddings = true;
+                    }
+                    // For lexical retrievers on compound queries, fan out over decomposed sub-queries
+                    // and merge highest score per fact so multi-session clauses never miss a sub-topic.
+                    if retriever.signal() == SignalKind::Lexical && !sub_queries.is_empty() {
+                        let mut merged: BTreeMap<String, crate::pipeline::context::Candidate> =
+                            BTreeMap::new();
+                        for c in out.candidates {
+                            merged.insert(c.fact_id.clone(), c);
+                        }
+                        for sq in &sub_queries {
+                            let sub_ctx = RecallContext {
+                                query: sq.as_str(),
+                                query_embedding: None,
+                                ..ctx.clone()
+                            };
+                            if let Ok(sub_out) = retriever.retrieve(&sub_ctx, store, &[]) {
+                                for mut sc in sub_out.candidates {
+                                    // Slightly damp sub-query hits (0.88x) so full-query exact hits stay #1.
+                                    sc.score *= 0.88;
+                                    merged
+                                        .entry(sc.fact_id.clone())
+                                        .and_modify(|existing| {
+                                            if sc.score > existing.score {
+                                                existing.score = sc.score;
+                                            }
+                                        })
+                                        .or_insert(sc);
+                                }
+                            }
+                        }
+                        out.candidates = merged.into_values().collect();
                     }
                     outputs.push(out);
                 }

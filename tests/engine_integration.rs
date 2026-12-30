@@ -1369,3 +1369,77 @@ fn pack_recall_snippets_preserves_multi_hit_budget_and_living_persona_card() {
     assert!(packed.iter().any(|p| p.subject == "s-1" && p.text.contains("astrophysics")));
     assert!(packed.iter().any(|p| p.subject == "s-2" && p.text.contains("true crime")));
 }
+
+#[test]
+fn sub_chunking_centered_window_and_multi_query_fanout_work_end_to_end() {
+    use opensecond_memory::pipeline::{
+        MemoryPipeline, decompose_query, extract_focused_passage, split_turn_chunks,
+    };
+
+    // 1. Turn-coherent sub-chunking preserves every line with overlap.
+    let transcript = (1..=30)
+        .map(|i| format!("user: Turn {i} detailed note about project milestone {i} and logistics."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let chunks = split_turn_chunks(&transcript, 450, 2);
+    assert!(chunks.len() >= 4, "expected >=4 sub-chunks, got {}", chunks.len());
+    assert!(chunks.first().unwrap().contains("Turn 1 "));
+    assert!(chunks.last().unwrap().contains("Turn 30 "));
+
+    // 2. Centered passage window retains preceding context (e.g. table header before row).
+    let filler = "assistant: Unrelated logistics update line.\n".repeat(40);
+    let schedule = format!(
+        "{filler}Day | Morning Shift | Afternoon Shift\nSunday | Open | Nadia\n{filler}"
+    );
+    let excerpt = extract_focused_passage(
+        "Which shift does Nadia work on Sunday?",
+        &schedule,
+        240,
+    );
+    assert!(excerpt.contains("Day | Morning Shift | Afternoon Shift"));
+    assert!(excerpt.contains("Sunday | Open | Nadia"));
+
+    // 3. Multi-query decomposition fan-out retrieves distinct facts for both sub-queries.
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let lisbon = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("trip-a".to_owned()),
+                value: "user: I attended two jazz concerts in Lisbon during April.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let madrid = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("trip-b".to_owned()),
+                value: "user: I attended three flamenco shows in Madrid during May.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + DAY,
+        )
+        .unwrap();
+
+    let q = "How many concerts and shows did I attend in Lisbon and Madrid?";
+    assert!(decompose_query(q).len() >= 2);
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: q.to_owned(),
+                limit: Some(5),
+                ..Default::default()
+            },
+            DAY0 + 2 * DAY,
+            None,
+        )
+        .unwrap();
+    let ids: Vec<&str> = resp.hits.iter().map(|h| h.fact.id.as_str()).collect();
+    assert!(ids.contains(&lisbon.fact.id.as_str()));
+    assert!(ids.contains(&madrid.fact.id.as_str()));
+}

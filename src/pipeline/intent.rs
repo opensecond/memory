@@ -61,6 +61,8 @@ pub struct IntentProfile {
     pub multihop_or_summary: bool,
     /// Query asks for procedural steps, debugging, or commands.
     pub procedural: bool,
+    /// Query asks to count, total, list, or combine evidence across multiple sessions/items.
+    pub is_aggregation: bool,
 }
 
 const TRIVIAL_UTTERANCES: &[&str] = &[
@@ -198,6 +200,14 @@ const PREFERENCE_PERSONA_CUES: &[&str] = &[
     "for me",
     "suit me",
     "fit me",
+    "what are some",
+    "best way to",
+    "how can i",
+    "could you advise",
+    "advise on",
+    "looking for something",
+    "planning to",
+    "help with",
     "أفضل",
     "افضل",
     "حساسية",
@@ -262,6 +272,26 @@ const PROCEDURAL_CUES: &[&str] = &[
     "خطوات",
 ];
 
+const AGGREGATION_CUES: &[&str] = &[
+    "how many",
+    "total ",
+    "in total",
+    "altogether",
+    "combined",
+    "all the ",
+    "all my ",
+    "every ",
+    "list all",
+    "both ",
+    "across ",
+    "how much time",
+    "how many days",
+    "how many weeks",
+    "كم عدد",
+    "مجموع",
+    "كل ",
+];
+
 /// Classifies `query` across English and Arabic intent dimensions in `O(query.len())` time.
 #[must_use]
 pub fn classify_query_intent(query: &str) -> IntentProfile {
@@ -273,6 +303,7 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
             preference_or_persona: false,
             multihop_or_summary: false,
             procedural: false,
+            is_aggregation: false,
         };
     }
 
@@ -285,6 +316,7 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
             preference_or_persona: false,
             multihop_or_summary: false,
             procedural: false,
+            is_aggregation: false,
         };
     }
 
@@ -302,7 +334,9 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
 
     let temporal_or_update = has_iso_date || TEMPORAL_UPDATE_CUES.iter().any(|c| lower.contains(c));
     let preference_or_persona = PREFERENCE_PERSONA_CUES.iter().any(|c| lower.contains(c));
-    let multihop_or_summary = MULTIHOP_SUMMARY_CUES.iter().any(|c| lower.contains(c));
+    let is_aggregation = AGGREGATION_CUES.iter().any(|c| lower.contains(c));
+    let multihop_or_summary =
+        is_aggregation || MULTIHOP_SUMMARY_CUES.iter().any(|c| lower.contains(c));
     let procedural = PROCEDURAL_CUES.iter().any(|c| lower.contains(c));
 
     let primary = if preference_or_persona {
@@ -323,6 +357,111 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
         preference_or_persona,
         multihop_or_summary,
         procedural,
+        is_aggregation,
+    }
+}
+
+/// Deterministic zero-I/O query decomposition for compound multi-session and multi-entity queries.
+///
+/// Splits conjunction/disjunction clauses (e.g. *"X and Y"*, *"pick up or return"*) and extracts
+/// distinct proper-noun entity spans so multi-session retrieval fetches evidence for every
+/// sub-topic instead of letting one dominate. Returns at most 3 distinct sub-queries.
+#[must_use]
+pub fn decompose_query(query: &str) -> Vec<String> {
+    let trimmed = query.trim();
+    if trimmed.len() < 16 {
+        return Vec::new();
+    }
+    let lower = trimmed.to_lowercase();
+    let mut sub_queries: Vec<String> = Vec::new();
+
+    for sep in [" and ", " or ", " versus ", " vs "] {
+        if let Some((left, right)) = split_once_case_insensitive(trimmed, &lower, sep) {
+            let l_clean = left.trim().trim_matches(|c: char| !c.is_alphanumeric());
+            let r_clean = right.trim().trim_matches(|c: char| !c.is_alphanumeric());
+            if content_word_count(l_clean) >= 2 && content_word_count(r_clean) >= 2 {
+                push_unique(&mut sub_queries, l_clean.to_owned());
+                push_unique(&mut sub_queries, r_clean.to_owned());
+                break;
+            }
+        }
+    }
+
+    let entities = extract_entity_spans(trimmed);
+    if entities.len() >= 2 {
+        for ent in entities.into_iter().take(3) {
+            push_unique(&mut sub_queries, ent);
+        }
+    }
+
+    sub_queries.truncate(3);
+    sub_queries
+}
+
+fn split_once_case_insensitive<'a>(
+    raw: &'a str,
+    lower: &str,
+    sep: &str,
+) -> Option<(&'a str, &'a str)> {
+    let pos = lower.find(sep)?;
+    if raw.is_char_boundary(pos) && raw.is_char_boundary(pos + sep.len()) {
+        Some((&raw[..pos], &raw[pos + sep.len()..]))
+    } else {
+        None
+    }
+}
+
+fn content_word_count(s: &str) -> usize {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .count()
+}
+
+fn extract_entity_spans(raw: &str) -> Vec<String> {
+    let mut spans: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for (idx, tok) in raw.split_whitespace().enumerate() {
+        let cleaned = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+        let is_cap = cleaned.chars().next().is_some_and(char::is_uppercase)
+            && cleaned.chars().count() >= 2
+            && !matches!(
+                cleaned,
+                "How"
+                    | "What"
+                    | "When"
+                    | "Where"
+                    | "Which"
+                    | "Who"
+                    | "Why"
+                    | "Can"
+                    | "Could"
+                    | "Did"
+                    | "Does"
+                    | "The"
+                    | "This"
+                    | "That"
+                    | "I"
+                    | "I'm"
+                    | "I've"
+                    | "My"
+            );
+        if is_cap && (idx > 0 || cleaned.chars().count() >= 4) {
+            cur.push(cleaned);
+        } else if !cur.is_empty() {
+            spans.push(cur.join(" "));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        spans.push(cur.join(" "));
+    }
+    spans
+}
+
+fn push_unique(out: &mut Vec<String>, candidate: String) {
+    let norm = candidate.to_lowercase();
+    if !norm.is_empty() && !out.iter().any(|s| s.to_lowercase() == norm) {
+        out.push(candidate);
     }
 }
 
@@ -345,6 +484,15 @@ mod tests {
         let both = classify_query_intent("What is my current favorite restaurant?");
         assert!(both.preference_or_persona);
         assert!(both.temporal_or_update);
+
+        let agg = classify_query_intent("How many total days did I spend camping across trips?");
+        assert!(agg.is_aggregation);
+        assert!(agg.multihop_or_summary);
+
+        let subs = decompose_query(
+            "How many weeks did it take to watch Marvel Cinematic Universe and Star Wars?",
+        );
+        assert!(subs.len() >= 2, "expected decomposed clauses, got {subs:?}");
 
         let temp_ar = classify_query_intent("ماذا قررنا الأسبوع الماضي؟");
         assert!(temp_ar.temporal_or_update);
