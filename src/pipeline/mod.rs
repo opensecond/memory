@@ -16,7 +16,9 @@
 //! calibrated abstention gates) plug in cleanly without modifying core storage, CLI, or MCP.
 
 pub mod abstention;
+pub mod bm25;
 pub mod context;
+pub mod entity_graph;
 pub mod fusion;
 pub mod ingest;
 pub mod rerank;
@@ -29,13 +31,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::MemoryError;
 pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
+pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
     RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView,
 };
+pub use crate::pipeline::entity_graph::{EntityGraphConfig, EntityGraphSubsystem};
 pub use crate::pipeline::fusion::{AdaptiveHybridFusion, FusionPolicy, WeightedRrfFusion};
 pub use crate::pipeline::ingest::IngestStage;
-pub use crate::pipeline::rerank::{PassThroughReranker, Reranker};
+pub use crate::pipeline::rerank::{HttpReranker, PassThroughReranker, RerankConfig, Reranker};
 pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };
@@ -118,6 +122,22 @@ impl MemoryPipeline {
             abstention_gate: Arc::new(PassThroughGate),
             modes: BTreeMap::new(),
         }
+    }
+
+    /// Builds the multi-subsystem cognitive pipeline combining:
+    /// - `Fts5Retriever` (SQLite FTS5 BM25)
+    /// - `OkapiBm25Subsystem` (full-document Okapi BM25 without query-length truncation)
+    /// - `VectorRetriever` (optional dense embeddings)
+    /// - `ConceptGraphRetriever` (explicit `concept_edges` spreading activation)
+    /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with ADR 0052 lateral-inhibition multi-hop spreading)
+    pub fn multi_subsystem() -> Self {
+        let bm25 = Arc::new(OkapiBm25Subsystem::default());
+        let entity_graph = Arc::new(EntityGraphSubsystem::default());
+        Self::default_standard()
+            .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
+            .with_retriever(bm25 as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&entity_graph) as Arc<dyn IngestStage>)
+            .with_retriever(entity_graph as Arc<dyn Retriever>)
     }
 
     /// Builds an empty pipeline with no retrievers (useful for clean custom assembly).

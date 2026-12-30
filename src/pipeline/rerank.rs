@@ -1,17 +1,21 @@
-//! Stage-2 [`Reranker`] plugin trait and default [`PassThroughReranker`].
+//! Stage-2 [`Reranker`] plugin trait, default [`PassThroughReranker`], and optional
+//! async HTTP cross-encoder [`HttpReranker`] (ported from ADR 0052).
 //!
-//! Designed so a neural cross-encoder reranker (local ONNX / HTTP) can drop straight into
-//! Stage 2 without touching retrieval, fusion, storage, or MCP code.
+//! Designed so a neural cross-encoder reranker (`llama.cpp --reranking`, Cohere, Jina, TEI
+//! `/v1/rerank`) drops straight into Stage 2 without touching retrieval, fusion, storage, or MCP.
 
 use std::fmt;
+use std::time::Duration;
+
+use serde_json::{Value, json};
 
 use crate::error::MemoryError;
 use crate::pipeline::context::RecallContext;
 use crate::types::RecallHit;
 
-/// Plug-and-play Stage-2 reranker operating on fused candidate [`RecallHit`]s.
+/// Plug-and-play Stage-2 synchronous reranker operating on fused candidate [`RecallHit`]s.
 pub trait Reranker: fmt::Debug + Send + Sync {
-    /// Stable unique identifier (e.g. `"passthrough"`, `"cross_encoder_bge"`).
+    /// Stable unique identifier (e.g. `"passthrough"`, `"lexical_phrase"`).
     fn id(&self) -> &str;
 
     /// Plain-language description surfaced in [`crate::pipeline::PipelineManifest`].
@@ -21,7 +25,7 @@ pub trait Reranker: fmt::Debug + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns [`MemoryError`] if a backing reranker service fails.
+    /// Returns [`MemoryError`] if reranking fails.
     fn rerank(
         &self,
         ctx: &RecallContext<'_>,
@@ -47,6 +51,173 @@ impl Reranker for PassThroughReranker {
         _ctx: &RecallContext<'_>,
         hits: Vec<RecallHit>,
     ) -> Result<Vec<RecallHit>, MemoryError> {
+        Ok(hits)
+    }
+}
+
+/// Configuration for an `OpenAI` / `llama.cpp` / Jina / Cohere compatible `/v1/rerank` endpoint.
+#[derive(Debug, Clone)]
+pub struct RerankConfig {
+    /// Base or full rerank endpoint URL (e.g. `http://127.0.0.1:8797` or `.../v1/rerank`).
+    pub url: String,
+    /// Optional model identifier forwarded in the JSON body.
+    pub model: Option<String>,
+    /// Optional bearer token for hosted reranker APIs.
+    pub api_key: Option<String>,
+    /// Maximum fused candidates sent to the cross-encoder (default `30`).
+    pub max_candidates: usize,
+}
+
+impl RerankConfig {
+    /// Creates a [`RerankConfig`] for a local or remote rerank endpoint.
+    pub fn new(url: impl Into<String>, model: Option<String>) -> Self {
+        Self {
+            url: url.into(),
+            model,
+            api_key: None,
+            max_candidates: 30,
+        }
+    }
+}
+
+/// Async HTTP Stage-2 cross-encoder reranker (`POST <url>/v1/rerank`, ADR 0052).
+#[derive(Clone)]
+pub struct HttpReranker {
+    client: reqwest::Client,
+    endpoint: String,
+    model: Option<String>,
+    api_key: Option<String>,
+    max_candidates: usize,
+}
+
+impl fmt::Debug for HttpReranker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpReranker")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("max_candidates", &self.max_candidates)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpReranker {
+    /// Builds an [`HttpReranker`] from [`RerankConfig`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Embedding`] if the underlying HTTP client fails to initialize.
+    pub fn new(cfg: RerankConfig) -> Result<Self, MemoryError> {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|err| MemoryError::Embedding(format!("reranker http client: {err}")))?;
+        let trimmed = cfg.url.trim_end_matches('/');
+        let endpoint = if trimmed.ends_with("/v1/rerank") || trimmed.ends_with("/rerank") {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed}/v1/rerank")
+        };
+        Ok(Self {
+            client,
+            endpoint,
+            model: cfg.model,
+            api_key: cfg.api_key,
+            max_candidates: cfg.max_candidates.clamp(1, 100),
+        })
+    }
+
+    /// Calls `POST <endpoint>` and reorders `hits` by cross-encoder `relevance_score`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Embedding`] if the endpoint is unreachable or returns an invalid body.
+    pub async fn rerank_hits(
+        &self,
+        query: &str,
+        mut hits: Vec<RecallHit>,
+    ) -> Result<Vec<RecallHit>, MemoryError> {
+        if hits.len() <= 1 || query.trim().is_empty() {
+            return Ok(hits);
+        }
+        let window = hits.len().min(self.max_candidates);
+        let documents: Vec<String> = hits[..window]
+            .iter()
+            .map(|h| format!("{}: {}", h.fact.title, h.fact.value))
+            .collect();
+
+        let mut body = json!({
+            "query": query,
+            "documents": documents,
+        });
+        if let Some(model) = &self.model {
+            body["model"] = Value::from(model.as_str());
+        }
+
+        let mut req = self
+            .client
+            .post(&self.endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+
+        let response = req
+            .send()
+            .await
+            .map_err(|err| MemoryError::Embedding(format!("rerank request failed: {err}")))?;
+        if !response.status().is_success() {
+            return Err(MemoryError::Embedding(format!(
+                "rerank endpoint returned HTTP {}",
+                response.status()
+            )));
+        }
+
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|err| MemoryError::Embedding(format!("invalid rerank JSON: {err}")))?;
+        let results = payload
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                MemoryError::Embedding("rerank response missing results array".to_owned())
+            })?;
+
+        let mut scores: Vec<Option<f64>> = vec![None; window];
+        for item in results {
+            let Some(idx) = item
+                .get("index")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+            else {
+                continue;
+            };
+            if idx < window {
+                let sc = item
+                    .get("relevance_score")
+                    .or_else(|| item.get("score"))
+                    .and_then(Value::as_f64);
+                scores[idx] = sc;
+            }
+        }
+
+        for (hit, sc) in hits[..window].iter_mut().zip(scores) {
+            if let Some(rel) = sc {
+                hit.score = rel;
+            }
+        }
+
+        let mut head = hits.split_off(window);
+        hits.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.fact.updated_at.cmp(&a.fact.updated_at))
+                .then_with(|| a.fact.id.cmp(&b.fact.id))
+        });
+        hits.append(&mut head);
         Ok(hits)
     }
 }

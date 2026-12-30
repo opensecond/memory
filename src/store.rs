@@ -25,7 +25,7 @@ use crate::pipeline::abstention::AbstentionGate;
 use crate::pipeline::context::{ForgetEvent, IngestEvent, ModuleMode, RecallContext, StoreView};
 use crate::pipeline::fusion::FusionPolicy;
 use crate::pipeline::ingest::IngestStage;
-use crate::pipeline::rerank::Reranker;
+use crate::pipeline::rerank::{HttpReranker, RerankConfig, Reranker};
 use crate::pipeline::retrievers::Retriever;
 use crate::pipeline::{MemoryPipeline, PipelineManifest, PipelineRecallOutcome};
 use crate::schema::init_connection;
@@ -62,6 +62,7 @@ pub struct MemoryEngine {
     dirty_cognition: RefCell<BTreeMap<String, i64>>,
     deferred_cognition_flush: bool,
     pipeline: MemoryPipeline,
+    http_reranker: Option<HttpReranker>,
 }
 
 impl Drop for MemoryEngine {
@@ -101,6 +102,7 @@ impl MemoryEngine {
             dirty_cognition: RefCell::new(BTreeMap::new()),
             deferred_cognition_flush: false,
             pipeline: MemoryPipeline::default_standard(),
+            http_reranker: None,
         })
     }
 
@@ -127,7 +129,19 @@ impl MemoryEngine {
             dirty_cognition: RefCell::new(BTreeMap::new()),
             deferred_cognition_flush: true,
             pipeline: MemoryPipeline::default_standard(),
+            http_reranker: None,
         })
+    }
+
+    /// Attaches an optional async HTTP cross-encoder reranker (`/v1/rerank`, ADR 0052)
+    /// executed during [`Self::recall`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Embedding`] if the HTTP client fails to initialize.
+    pub fn with_http_reranker(mut self, cfg: RerankConfig) -> Result<Self, MemoryError> {
+        self.http_reranker = Some(HttpReranker::new(cfg)?);
+        Ok(self)
     }
 
     /// Borrows the active plug-and-play [`MemoryPipeline`].
@@ -576,7 +590,21 @@ impl MemoryEngine {
         } else {
             None
         };
-        self.recall_at(req, now_secs, query_vec.as_deref())
+        let mut resp = self.recall_at(req, now_secs, query_vec.as_deref())?;
+        if let Some(reranker) = self.http_reranker.clone()
+            && !resp.query.is_empty()
+            && resp.hits.len() > 1
+        {
+            match reranker.rerank_hits(&resp.query, resp.hits.clone()).await {
+                Ok(reranked) => {
+                    resp.hits = reranked;
+                }
+                Err(err) => {
+                    tracing::warn!("optional HTTP reranker failed: {err}");
+                }
+            }
+        }
+        Ok(resp)
     }
 
     /// Deterministic hybrid recall executed at `now_secs` with optional precomputed query vector.

@@ -84,12 +84,17 @@ impl FusionPolicy for AdaptiveHybridFusion {
         store: &dyn StoreView,
         outputs: &[RetrieverOutput],
     ) -> Result<Vec<RecallHit>, MemoryError> {
-        let mut lexical_scores: BTreeMap<String, f64> = BTreeMap::new();
+        let mut lexical_hits: BTreeMap<String, Vec<(f64, Option<f64>)>> = BTreeMap::new();
         let mut embedding_scores: BTreeMap<String, f64> = BTreeMap::new();
         let mut graph_scores: BTreeMap<String, f64> = BTreeMap::new();
         let mut custom_scores: BTreeMap<String, f64> = BTreeMap::new();
         let mut candidate_ids: BTreeSet<String> = BTreeSet::new();
         let mut used_embeddings = false;
+        let lexical_retriever_count = outputs
+            .iter()
+            .filter(|o| o.signal == SignalKind::Lexical)
+            .count()
+            .max(1);
 
         for out in outputs {
             if out.used_embeddings {
@@ -98,10 +103,10 @@ impl FusionPolicy for AdaptiveHybridFusion {
             for cand in &out.candidates {
                 match cand.signal {
                     SignalKind::Lexical => {
-                        let entry = lexical_scores.entry(cand.fact_id.clone()).or_insert(0.0);
-                        if cand.score > *entry {
-                            *entry = cand.score;
-                        }
+                        lexical_hits
+                            .entry(cand.fact_id.clone())
+                            .or_default()
+                            .push((cand.score.max(0.0), cand.raw_score));
                         candidate_ids.insert(cand.fact_id.clone());
                     }
                     SignalKind::Semantic => {
@@ -129,6 +134,35 @@ impl FusionPolicy for AdaptiveHybridFusion {
                     }
                 }
             }
+        }
+
+        // Combine lexical scores: exact identity when 1 lexical retriever is active;
+        // when multiple lexical retrievers (e.g. FTS5 + Okapi BM25) cooperate, blend by
+        // max + mean + agreement while granting a confidence boost to strong exact-IDF hits.
+        let mut lexical_scores: BTreeMap<String, f64> = BTreeMap::new();
+        for (fid, mut vals) in lexical_hits {
+            vals.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let top = vals[0].0;
+            let max_raw = vals.iter().filter_map(|(_, r)| *r).fold(0.0_f64, f64::max);
+            let blended = if lexical_retriever_count == 1 {
+                top
+            } else {
+                #[allow(clippy::cast_precision_loss)]
+                let mean =
+                    vals.iter().map(|(s, _)| *s).sum::<f64>() / (lexical_retriever_count as f64);
+                let agree_bonus = if vals.len() >= 2 {
+                    0.14 * vals[1].0
+                } else {
+                    0.0
+                };
+                let raw_bonus = if max_raw >= 6.0 {
+                    ((max_raw - 6.0) / (18.0 + max_raw)).clamp(0.0, 0.35)
+                } else {
+                    0.0
+                };
+                (0.60 * top + 0.40 * mean + agree_bonus + raw_bonus).min(1.55)
+            };
+            lexical_scores.insert(fid, blended);
         }
 
         // If query is empty and no retriever emitted candidates, list most recent active facts.

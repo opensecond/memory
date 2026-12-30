@@ -970,3 +970,172 @@ fn plug_and_play_reranker_fusion_and_threshold_abstention_gate() {
     assert_eq!(abs_resp.hits, Vec::new());
     assert!(abs_outcome.abstained_reason.is_some());
 }
+
+#[test]
+fn entity_graph_subsystem_connects_two_hop_chain_and_scrubs_on_forget() {
+    use opensecond_memory::pipeline::MemoryPipeline;
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    // Classic 2-hop BABILong-style chain:
+    // Fact A links "football" <-> "Daniel"; Fact B links "Daniel" <-> "garden" (zero "football"!).
+    let fact_a = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("ep-1".to_owned()),
+                value: "Daniel picked up the football in the hallway.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let fact_b = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("ep-2".to_owned()),
+                value: "Daniel journeyed to the garden afterwards.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 60,
+        )
+        .unwrap();
+    // Distractor facts so IDF hub-filtering is exercised realistically.
+    for i in 0..8_i64 {
+        engine
+            .remember_at(
+                RememberRequest {
+                    subject: Some(format!("bg-{i}")),
+                    value: format!(
+                        "Weather report number {i} mentions sunny skies and mild breeze."
+                    ),
+                    ..Default::default()
+                },
+                DAY0 + 120 + i * 60,
+            )
+            .unwrap();
+    }
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "Where is the football?".to_owned(),
+                limit: Some(5),
+                graph_hops: Some(2),
+                ..Default::default()
+            },
+            DAY0 + 1000,
+            None,
+        )
+        .unwrap();
+    let ids: Vec<&str> = resp.hits.iter().map(|h| h.fact.id.as_str()).collect();
+    assert!(
+        ids.contains(&fact_a.fact.id.as_str()),
+        "missing seed fact A"
+    );
+    assert!(
+        ids.contains(&fact_b.fact.id.as_str()),
+        "entity_graph must surface 2-hop neighbor fact B via shared entity 'Daniel', got {ids:?}"
+    );
+
+    // Forgetting fact B must scrub it from both BM25 and entity_graph immediately.
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: None,
+                fact_id: fact_b.fact.id.clone(),
+                reason: Some("test forget".to_owned()),
+            },
+            DAY0 + 2000,
+        )
+        .unwrap();
+    let after = engine
+        .recall_at(
+            RecallRequest {
+                query: "Where is the football?".to_owned(),
+                limit: Some(5),
+                graph_hops: Some(2),
+                ..Default::default()
+            },
+            DAY0 + 2100,
+            None,
+        )
+        .unwrap();
+    assert!(
+        !after.hits.iter().any(|h| h.fact.id == fact_b.fact.id),
+        "forgotten 2-hop neighbor must never resurface"
+    );
+}
+
+#[tokio::test]
+async fn http_reranker_reorders_candidates_via_v1_rerank() {
+    use opensecond_memory::pipeline::RerankConfig;
+
+    #[derive(Deserialize)]
+    struct RerankReq {
+        documents: Vec<String>,
+    }
+
+    let app = Router::new().route(
+        "/v1/rerank",
+        post(|Json(req): Json<RerankReq>| async move {
+            let results: Vec<_> = req
+                .documents
+                .iter()
+                .enumerate()
+                .map(|(i, doc)| {
+                    let score = if doc.contains("Lisbon") { 0.99 } else { 0.10 };
+                    json!({ "index": i, "relevance_score": score })
+                })
+                .collect();
+            Json(json!({ "results": results }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_http_reranker(RerankConfig::new(
+            format!("http://{addr}"),
+            Some("bge-reranker-v2-m3".to_owned()),
+        ))
+        .unwrap();
+
+    let _amman = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("city-1".to_owned()),
+                value: "Current city living home base is Amman Jordan".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let lisbon = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("city-2".to_owned()),
+                value: "Moved home base to Lisbon Portugal".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall(RecallRequest {
+            query: "current city home base".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp.hits[0].fact.id, lisbon.fact.id);
+
+    handle.abort();
+}
