@@ -2,6 +2,7 @@
 //! `opensecond-revision`, `opensecond-mnemonic`, FTS5 BM25 search, lessons/corrections,
 //! and optional local HTTP embeddings.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,6 +49,15 @@ pub struct MemoryEngine {
     params: Parameters,
     queue_policy: QueuePolicy,
     db_path: Option<PathBuf>,
+    cognition_cache: RefCell<BTreeMap<String, SpaceCognition>>,
+    dirty_cognition: RefCell<BTreeMap<String, i64>>,
+    deferred_cognition_flush: bool,
+}
+
+impl Drop for MemoryEngine {
+    fn drop(&mut self) {
+        let _ = self.flush_cognition();
+    }
 }
 
 impl MemoryEngine {
@@ -77,6 +87,9 @@ impl MemoryEngine {
             params: Parameters::default(),
             queue_policy: QueuePolicy::default(),
             db_path: Some(path),
+            cognition_cache: RefCell::new(BTreeMap::new()),
+            dirty_cognition: RefCell::new(BTreeMap::new()),
+            deferred_cognition_flush: false,
         })
     }
 
@@ -99,7 +112,41 @@ impl MemoryEngine {
             params: Parameters::default(),
             queue_policy: QueuePolicy::default(),
             db_path: None,
+            cognition_cache: RefCell::new(BTreeMap::new()),
+            dirty_cognition: RefCell::new(BTreeMap::new()),
+            deferred_cognition_flush: true,
         })
+    }
+
+    /// Controls whether per-Space cognition snapshots are flushed to SQLite immediately on every
+    /// mutation (`false`, default for file-backed DBs) or deferred until [`Self::flush_cognition`]
+    /// or [`Drop`] (`true`, default for in-memory DBs and ideal for high-volume batch ingestion).
+    pub fn set_deferred_cognition_flush(&mut self, deferred: bool) {
+        self.deferred_cognition_flush = deferred;
+    }
+
+    /// Persists any cached dirty per-Space cognition snapshots to SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] if serialization or SQLite write fails.
+    pub fn flush_cognition(&self) -> Result<(), MemoryError> {
+        let dirty: Vec<(String, i64)> = {
+            let mut dirty_map = self.dirty_cognition.borrow_mut();
+            let entries = dirty_map.iter().map(|(k, &v)| (k.clone(), v)).collect();
+            dirty_map.clear();
+            entries
+        };
+        if dirty.is_empty() {
+            return Ok(());
+        }
+        let cache = self.cognition_cache.borrow();
+        for (space, now_secs) in dirty {
+            if let Some(cog) = cache.get(&space) {
+                self.write_cognition_snapshot(&space, cog, now_secs)?;
+            }
+        }
+        Ok(())
     }
 
     /// Borrows the active [`AccessPolicy`].
@@ -233,20 +280,20 @@ impl MemoryEngine {
         self.ensure_space_row(&space, now_secs)?;
         let fact_id = self.next_fact_id(&space, &category, &title)?;
 
-        let mut cog = self.load_cognition(&space)?;
-        let belief = cog.record_fact(
-            &fact_id,
-            &subject,
-            raw_attr,
-            &value,
-            authority,
-            &source,
-            evidence.as_deref(),
-            req.valid_from,
-            req.valid_until,
-            now_secs,
-        )?;
-        self.save_cognition(&space, &cog, now_secs)?;
+        let belief = self.with_cognition_mut(&space, now_secs, |cog| {
+            cog.record_fact(
+                &fact_id,
+                &subject,
+                raw_attr,
+                &value,
+                authority,
+                &source,
+                evidence.as_deref(),
+                req.valid_from,
+                req.valid_until,
+                now_secs,
+            )
+        })?;
         self.insert_revision_history(&belief.history_entry)?;
 
         if let Some(existing_id) = belief.reinforced_fact_id.as_deref()
@@ -611,10 +658,9 @@ impl MemoryEngine {
             .filter(|s| !s.is_empty())
             .unwrap_or("Forgotten by user request");
 
-        let mut cog = self.load_cognition(&space)?;
-        let (entry, restored_fact_ids) =
-            cog.retract_fact(fact_id, &fact.claim_id, reason, now_secs)?;
-        self.save_cognition(&space, &cog, now_secs)?;
+        let (entry, restored_fact_ids) = self.with_cognition_mut(&space, now_secs, |cog| {
+            cog.retract_fact(fact_id, &fact.claim_id, reason, now_secs)
+        })?;
         self.insert_revision_history(&entry)?;
 
         self.conn.execute(
@@ -1494,10 +1540,9 @@ impl MemoryEngine {
     ) -> Result<RevisionHistoryEntry, MemoryError> {
         self.policy.check_write()?;
         let space = self.policy.resolve_space(space_opt)?;
-        let mut cog = self.load_cognition(&space)?;
-        let (entry, winner_fid, loser_fids) =
-            cog.resolve_conflict(conflict_id, winning_claim_id, note, now_secs)?;
-        self.save_cognition(&space, &cog, now_secs)?;
+        let (entry, winner_fid, loser_fids) = self.with_cognition_mut(&space, now_secs, |cog| {
+            cog.resolve_conflict(conflict_id, winning_claim_id, note, now_secs)
+        })?;
         self.insert_revision_history(&entry)?;
 
         if let Some(winner) = &winner_fid {
@@ -1574,7 +1619,43 @@ impl MemoryEngine {
         Ok(candidate)
     }
 
-    fn load_cognition(&self, space: &str) -> Result<SpaceCognition, MemoryError> {
+    fn ensure_cognition_cached(&self, space: &str) -> Result<(), MemoryError> {
+        if self.cognition_cache.borrow().contains_key(space) {
+            return Ok(());
+        }
+        let cog = self.load_cognition_from_db(space)?;
+        self.cognition_cache
+            .borrow_mut()
+            .insert(space.to_owned(), cog);
+        Ok(())
+    }
+
+    fn with_cognition_mut<T, F>(&self, space: &str, now_secs: i64, op: F) -> Result<T, MemoryError>
+    where
+        F: FnOnce(&mut SpaceCognition) -> Result<T, MemoryError>,
+    {
+        self.ensure_cognition_cached(space)?;
+        let result = {
+            let mut cache = self.cognition_cache.borrow_mut();
+            let cog = cache.get_mut(space).ok_or_else(|| {
+                MemoryError::Storage(format!("missing cached cognition for {space}"))
+            })?;
+            op(cog)?
+        };
+        if self.deferred_cognition_flush {
+            self.dirty_cognition
+                .borrow_mut()
+                .insert(space.to_owned(), now_secs);
+        } else {
+            let cache = self.cognition_cache.borrow();
+            if let Some(cog) = cache.get(space) {
+                self.write_cognition_snapshot(space, cog, now_secs)?;
+            }
+        }
+        Ok(result)
+    }
+
+    fn load_cognition_from_db(&self, space: &str) -> Result<SpaceCognition, MemoryError> {
         let row: Option<(String, String, String, i64)> = self
             .conn
             .query_row(
@@ -1600,7 +1681,7 @@ impl MemoryEngine {
         }
     }
 
-    fn save_cognition(
+    fn write_cognition_snapshot(
         &self,
         space: &str,
         cog: &SpaceCognition,
@@ -2289,7 +2370,12 @@ impl MemoryEngine {
     }
 
     fn open_conflicts_for_space(&self, space: &str) -> Result<Vec<ConflictView>, MemoryError> {
-        self.load_cognition(space)?.open_conflicts()
+        self.ensure_cognition_cached(space)?;
+        let cache = self.cognition_cache.borrow();
+        match cache.get(space) {
+            Some(cog) => cog.open_conflicts(),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn lesson_space(&self, lesson_id: i64) -> Result<String, MemoryError> {

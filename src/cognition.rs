@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use opensecond_ground::{
-    AttributeSpec, Cardinality as GroundCardinality, EntityType, ExternalKey, GroundEngine,
-    InMemoryGroundStore, IngestBatch, Mention, Polarity, RawClaim, RawTemporalExpr,
-    ScopeId as GroundScopeId, TimeInterval, Timestamp as GroundTimestamp,
+    AttributeRegistry, DEFAULT_EDC_THRESHOLD, EntityType, GroundStore as _, InMemoryGroundStore,
+    LexicalPredicateMatcher, Polarity, RawClaim, RawTemporalExpr, ScopeId as GroundScopeId,
+    TimeInterval, Timestamp as GroundTimestamp, anchor_temporal, canonicalize_predicate,
 };
 use opensecond_revision::{
     Claim, ClaimId, ClaimStatus, ConflictId, InMemoryRevisionStore, RevisionEngine,
@@ -66,11 +66,27 @@ pub struct RecordedBelief {
     pub history_entry: RevisionHistoryEntry,
 }
 
-/// Per-Space wrapper synchronizing `GroundEngine` and `RevisionEngine`.
+/// Compact O(1)-lookup grounding state persisted inside `ground_json`.
+///
+/// Replaces storing an `O(N²)` pairwise `cannot_link` graph for exclusive
+/// `memory_subject` keys while preserving exact deterministic entity IDs and
+/// `opensecond-ground` EDC predicate canonicalization.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GroundStateSnapshot {
+    registry: AttributeRegistry,
+    subject_to_entity: BTreeMap<String, String>,
+    entity_seq: u64,
+}
+
+/// Per-Space wrapper synchronizing `opensecond-ground` EDC/temporal grounding and
+/// `opensecond-revision` AGM belief revision.
 #[derive(Debug)]
 pub struct SpaceCognition {
     space: String,
-    ground: GroundEngine<InMemoryGroundStore>,
+    registry: AttributeRegistry,
+    subject_to_entity: BTreeMap<String, String>,
+    entity_seq: u64,
+    predicate_cache: BTreeMap<String, String>,
     revision: RevisionEngine<InMemoryRevisionStore>,
     claim_to_fact: BTreeMap<String, String>,
     seq: u64,
@@ -81,7 +97,10 @@ impl SpaceCognition {
     pub fn empty(space: impl Into<String>) -> Self {
         Self {
             space: space.into(),
-            ground: GroundEngine::with_defaults(InMemoryGroundStore::new()),
+            registry: AttributeRegistry::with_engineering_defaults(),
+            subject_to_entity: BTreeMap::new(),
+            entity_seq: 0,
+            predicate_cache: BTreeMap::new(),
             revision: RevisionEngine::with_defaults(InMemoryRevisionStore::new()),
             claim_to_fact: BTreeMap::new(),
             seq: 0,
@@ -90,6 +109,8 @@ impl SpaceCognition {
 
     /// Reconstructs a [`SpaceCognition`] from a persisted [`SpaceCognitionSnapshot`].
     ///
+    /// Automatically migrates legacy `InMemoryGroundStore` snapshots on read.
+    ///
     /// # Errors
     ///
     /// Returns [`MemoryError::Storage`] if snapshot JSON cannot be decoded.
@@ -97,13 +118,57 @@ impl SpaceCognition {
         space: impl Into<String>,
         snap: &SpaceCognitionSnapshot,
     ) -> Result<Self, MemoryError> {
-        let ground_store: InMemoryGroundStore = serde_json::from_str(&snap.ground_json)?;
+        let space = space.into();
+        let (registry, subject_to_entity, entity_seq) =
+            if let Ok(compact) = serde_json::from_str::<GroundStateSnapshot>(&snap.ground_json) {
+                (
+                    compact.registry,
+                    compact.subject_to_entity,
+                    compact.entity_seq,
+                )
+            } else {
+                let legacy: InMemoryGroundStore = serde_json::from_str(&snap.ground_json)?;
+                let g_scope = GroundScopeId::new(space.clone());
+                let registry = legacy
+                    .load_attribute_registry(&g_scope)
+                    .unwrap_or_else(|_| AttributeRegistry::with_engineering_defaults());
+                let mut subject_to_entity = BTreeMap::new();
+                let mut max_seq = 0_u64;
+                if let Ok(entities) = legacy.list_entities(&g_scope) {
+                    for ent in entities {
+                        if let Some(n) = ent
+                            .id
+                            .as_str()
+                            .strip_prefix("ent-")
+                            .and_then(|s| s.parse::<u64>().ok())
+                        {
+                            max_seq = max_seq.max(n);
+                        }
+                        for key in &ent.external_keys {
+                            let (k, v) = key.normalized_pair();
+                            if k == "memory_subject" && !v.is_empty() {
+                                subject_to_entity.insert(v, ent.id.as_str().to_owned());
+                            }
+                        }
+                        let norm_name = normalize_key(&ent.canonical_name);
+                        subject_to_entity
+                            .entry(norm_name)
+                            .or_insert_with(|| ent.id.as_str().to_owned());
+                    }
+                }
+                let entity_seq = max_seq.max(subject_to_entity.len() as u64);
+                (registry, subject_to_entity, entity_seq)
+            };
+
         let revision_store: InMemoryRevisionStore = serde_json::from_str(&snap.revision_json)?;
         let claim_to_fact: BTreeMap<String, String> =
             serde_json::from_str(&snap.claim_to_fact_json)?;
         Ok(Self {
-            space: space.into(),
-            ground: GroundEngine::with_defaults(ground_store),
+            space,
+            registry,
+            subject_to_entity,
+            entity_seq,
+            predicate_cache: BTreeMap::new(),
             revision: RevisionEngine::with_defaults(revision_store),
             claim_to_fact,
             seq: snap.seq,
@@ -116,8 +181,13 @@ impl SpaceCognition {
     ///
     /// Returns [`MemoryError::Storage`] if serialization fails.
     pub fn to_snapshot(&self) -> Result<SpaceCognitionSnapshot, MemoryError> {
+        let ground_state = GroundStateSnapshot {
+            registry: self.registry.clone(),
+            subject_to_entity: self.subject_to_entity.clone(),
+            entity_seq: self.entity_seq,
+        };
         Ok(SpaceCognitionSnapshot {
-            ground_json: serde_json::to_string(self.ground.store())?,
+            ground_json: serde_json::to_string(&ground_state)?,
             revision_json: serde_json::to_string(self.revision.store())?,
             claim_to_fact_json: serde_json::to_string(&self.claim_to_fact)?,
             seq: self.seq,
@@ -163,81 +233,75 @@ impl SpaceCognition {
             attr_input
         };
 
-        let mention_id = self.next_id("m");
-        let raw_claim_id = self.next_id("r");
-        let source_ref = format!("{source} (fact:{fact_id})");
+        // O(log N) deterministic Stage-0 entity resolution on normalized subject key.
+        let (entity_id, is_new_entity) =
+            if let Some(existing) = self.subject_to_entity.get(&norm_subject) {
+                (existing.clone(), false)
+            } else {
+                self.entity_seq = self.entity_seq.saturating_add(1);
+                let eid = format!("ent-{}", self.entity_seq);
+                self.subject_to_entity.insert(norm_subject, eid.clone());
+                (eid, true)
+            };
 
-        let mut mention = Mention::new(
-            mention_id.clone(),
-            g_scope.clone(),
-            subject.trim(),
-            EntityType::Unknown,
-            GroundTimestamp::from_secs(now_secs),
-        )
-        .with_external_key(ExternalKey::exclusive("memory_subject", norm_subject))
-        .with_source_ref(source_ref.clone());
-        if let Some(ev) = evidence.filter(|s| !s.trim().is_empty()) {
-            mention = mention.with_neighbor("evidence", ev.trim());
-        }
+        // O(1) cached EDC predicate canonicalization through `opensecond-ground`
+        // (preserving built-in engineering aliases such as "runs on" -> "cloud_provider").
+        let canonical_attr = if let Some(cached) = self.predicate_cache.get(effective_attr) {
+            cached.clone()
+        } else {
+            let mention_id = self.next_id("m");
+            let raw_claim_id = self.next_id("r");
+            let mut raw_claim = RawClaim::new(
+                raw_claim_id,
+                g_scope,
+                mention_id,
+                effective_attr,
+                "",
+                GroundTimestamp::from_secs(now_secs),
+            )
+            .with_polarity(Polarity::Assert)
+            .with_authority(authority.as_str(), authority.confidence());
+            raw_claim.predicate_definition = Some(effective_attr.to_owned());
 
-        let mut raw_claim = RawClaim::new(
-            raw_claim_id,
-            g_scope.clone(),
-            mention_id,
-            effective_attr,
-            value.trim(),
-            GroundTimestamp::from_secs(now_secs),
-        )
-        .with_polarity(Polarity::Assert)
-        .with_authority(authority.as_str(), authority.confidence())
-        .with_source_ref(source_ref.clone());
+            let matcher = LexicalPredicateMatcher::new();
+            let edc = canonicalize_predicate(
+                &raw_claim,
+                EntityType::Unknown,
+                &mut self.registry,
+                &matcher,
+                DEFAULT_EDC_THRESHOLD,
+            );
+            let canonical = edc.attribute.as_str().to_owned();
+            self.predicate_cache
+                .insert(effective_attr.to_owned(), canonical.clone());
+            canonical
+        };
 
+        // Deterministic UTC temporal anchoring via `opensecond-ground`.
         let base_valid_from = explicit_valid_from.unwrap_or(now_secs);
         let interval = TimeInterval {
             start: GroundTimestamp::from_secs(base_valid_from),
             end: valid_until.map(GroundTimestamp::from_secs),
         };
-        if interval.is_valid() {
-            raw_claim = raw_claim.with_temporal(RawTemporalExpr::explicit(interval));
-        }
-
-        // First attempt grounding directly so built-in engineering predicate aliases resolve
-        // naturally (e.g. "runs on" / "migrated off" -> "cloud_provider"). If the predicate is
-        // unknown, register it as a functional attribute and re-ingest.
-        let batch = IngestBatch::new(g_scope.clone(), vec![mention], vec![raw_claim]);
-        let receipt = if let Ok(ok) = self.ground.ingest(batch.clone()) {
-            ok
+        let grounded_valid_from = if interval.is_valid() {
+            anchor_temporal(
+                &RawTemporalExpr::explicit(interval),
+                GroundTimestamp::from_secs(now_secs),
+            )
+            .map_err(|err| MemoryError::Cognition(err.to_string()))?
+            .start
+            .as_secs()
         } else {
-            let fallback_attr = normalize_attr(effective_attr);
-            let _ = self.ground.register_attribute(
-                &g_scope,
-                AttributeSpec::new(
-                    fallback_attr,
-                    "Custom user memory attribute",
-                    GroundCardinality::Functional,
-                ),
-            );
-            self.ground
-                .ingest(batch)
-                .map_err(|err| MemoryError::Cognition(err.to_string()))?
+            base_valid_from
         };
-
-        let Some(grounded) = receipt.grounded_claims.into_iter().next() else {
-            return Err(MemoryError::Cognition(
-                "grounding emitted no grounded claim".to_owned(),
-            ));
-        };
+        let grounded_value = value.trim().to_owned();
 
         let rev_scope = RevisionScopeId::new(self.space.clone());
-        let slot = SlotKey::functional(
-            rev_scope,
-            grounded.slot.entity.as_str(),
-            grounded.slot.attribute.as_str(),
-        );
+        let slot = SlotKey::functional(rev_scope, entity_id.as_str(), canonical_attr.as_str());
         let slot_key = slot.to_string();
 
-        let mut valid_from = explicit_valid_from.unwrap_or_else(|| grounded.valid_from.as_secs());
-        if explicit_valid_from.is_none() {
+        let mut valid_from = explicit_valid_from.unwrap_or(grounded_valid_from);
+        if explicit_valid_from.is_none() && !is_new_entity {
             let slot_claims = self
                 .revision
                 .store()
@@ -247,7 +311,7 @@ impl SpaceCognition {
                 .iter()
                 .filter(|c| {
                     c.status == ClaimStatus::Active
-                        && c.value != grounded.value
+                        && c.value != grounded_value
                         && c.valid_from.unix_secs() >= valid_from
                 })
                 .map(|c| c.valid_from.unix_secs())
@@ -266,7 +330,7 @@ impl SpaceCognition {
         let mut claim = Claim::new(
             claim_id.clone(),
             slot,
-            grounded.value.clone(),
+            grounded_value,
             RevisionTimestamp::from_unix_secs(valid_from),
             RevisionTimestamp::from_unix_secs(now_secs),
             authority.authority(),
@@ -427,8 +491,8 @@ impl SpaceCognition {
         };
 
         Ok(RecordedBelief {
-            entity_id: grounded.slot.entity.as_str().to_owned(),
-            attribute: grounded.slot.attribute.as_str().to_owned(),
+            entity_id,
+            attribute: canonical_attr,
             slot_key,
             claim_id: recorded_claim_id,
             outcome,
@@ -660,14 +724,5 @@ fn normalize_key(raw: &str) -> String {
         "user".to_owned()
     } else {
         trimmed.to_owned()
-    }
-}
-
-fn normalize_attr(raw: &str) -> String {
-    let key = normalize_key(raw);
-    if key == "user" && raw.trim().is_empty() {
-        "fact_value".to_owned()
-    } else {
-        key
     }
 }

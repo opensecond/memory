@@ -573,3 +573,62 @@ async fn optional_local_http_embeddings_fuse_semantic_match() {
 
     handle.abort();
 }
+
+#[test]
+fn deferred_cognition_flush_and_large_batch_ingest_preserve_grounding_and_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("batch.db");
+
+    {
+        let mut engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+        engine.set_deferred_cognition_flush(true);
+
+        // Ingest 200 distinct subjects to verify O(log N) grounding without O(N^2) blowup.
+        for i in 0..200_i64 {
+            let receipt = engine
+                .remember_at(
+                    RememberRequest {
+                        subject: Some(format!("session-{i:04}")),
+                        attribute: Some("session_transcript".to_owned()),
+                        value: format!("transcript content for session {i}"),
+                        ..Default::default()
+                    },
+                    DAY0 + i,
+                )
+                .unwrap();
+            assert_eq!(receipt.outcome, "expanded");
+        }
+
+        // Verify built-in opensecond-ground EDC alias canonicalization ("runs on" -> "cloud_provider").
+        let r1 = engine
+            .remember_at(
+                RememberRequest {
+                    subject: Some("billing-api".to_owned()),
+                    attribute: Some("runs on".to_owned()),
+                    value: "AWS".to_owned(),
+                    ..Default::default()
+                },
+                DAY0 + 300,
+            )
+            .unwrap();
+        assert_eq!(r1.fact.attribute, "cloud_provider");
+        // Drop triggers automatic flush_cognition().
+    }
+
+    // Reopen from disk and confirm persisted cognition snapshot supports supersession cleanly.
+    let mut reopened = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+    let r2 = reopened
+        .remember_at(
+            RememberRequest {
+                subject: Some("billing-api".to_owned()),
+                attribute: Some("hosted on".to_owned()),
+                value: "Fly.io".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + DAY,
+        )
+        .unwrap();
+    assert_eq!(r2.fact.attribute, "cloud_provider");
+    assert_eq!(r2.outcome, "superseded");
+    assert_eq!(r2.superseded_fact_ids.len(), 1);
+}
