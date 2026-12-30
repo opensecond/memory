@@ -67,3 +67,10 @@ impl From<serde_json::Error> for MemoryError {
         Self::Storage(err.to_string())
     }
 }
+
+#[cfg(feature = "postgres")]
+impl From<sqlx::Error> for MemoryError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Storage(err.to_string())
+    }
+}
