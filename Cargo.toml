@@ -13,6 +13,10 @@ readme = "README.md"
 name = "opensecond-memory"
 path = "src/main.rs"
 
+[features]
+default = []
+postgres = ["dep:sqlx"]
+
 [dependencies]
 opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
 opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "5ea9df0710e739614e6ad927789605d096a31af7" }
@@ -25,6 +29,7 @@ rusqlite = { version = "0.39", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring", "json"], optional = true }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "io-std"] }

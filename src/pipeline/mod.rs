@@ -158,7 +158,8 @@ impl MemoryPipeline {
     /// Builds the full cognitive [`Self::multi_subsystem`] pipeline with the calibrated
     /// [`ThresholdAbstentionGate`] enabled so unsupported queries cleanly abstain.
     pub fn multi_subsystem_with_abstention() -> Self {
-        Self::multi_subsystem().with_abstention_gate(Arc::new(ThresholdAbstentionGate::calibrated()))
+        Self::multi_subsystem()
+            .with_abstention_gate(Arc::new(ThresholdAbstentionGate::calibrated()))
     }
 
     /// Builds an empty pipeline with no retrievers (useful for clean custom assembly).
