@@ -21,9 +21,11 @@ pub mod chunking;
 pub mod context;
 pub mod entity_graph;
 pub mod episodic;
+pub mod extractor;
 pub mod fusion;
 pub mod ingest;
 pub mod intent;
+pub mod multihop;
 pub mod persona;
 pub mod rerank;
 pub mod retrievers;
@@ -46,11 +48,15 @@ pub use crate::pipeline::context::{
 };
 pub use crate::pipeline::entity_graph::{EntityGraphConfig, EntityGraphSubsystem};
 pub use crate::pipeline::episodic::{EpisodeSummary, EpisodicSubsystem};
+pub use crate::pipeline::extractor::{
+    AtomicFact, ExtractedSession, ExtractorConfig, HttpFactExtractor, parse_extracted_json,
+};
 pub use crate::pipeline::fusion::{AdaptiveHybridFusion, FusionPolicy, WeightedRrfFusion};
 pub use crate::pipeline::ingest::IngestStage;
 pub use crate::pipeline::intent::{
     IntentProfile, QueryIntent, classify_query_intent, decompose_query,
 };
+pub use crate::pipeline::multihop::IterativeBridgeRetriever;
 pub use crate::pipeline::persona::{PersonaKind, PersonaSignal, PersonaSubsystem};
 pub use crate::pipeline::rerank::{HttpReranker, PassThroughReranker, RerankConfig, Reranker};
 pub use crate::pipeline::retrievers::{
@@ -158,6 +164,7 @@ impl MemoryPipeline {
             .with_retriever(bm25 as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&entity_graph) as Arc<dyn IngestStage>)
             .with_retriever(entity_graph as Arc<dyn Retriever>)
+            .with_retriever(Arc::new(IterativeBridgeRetriever::default()))
             .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
             .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)

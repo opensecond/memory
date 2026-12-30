@@ -1623,3 +1623,92 @@ async fn http_reranker_reranks_persona_signals_and_supports_post_rerank_abstenti
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn iterative_bridge_resolves_two_hop_chain_and_http_extractor_distills_facts() {
+    use opensecond_memory::pipeline::{ExtractorConfig, HttpFactExtractor, MemoryPipeline};
+
+    // 1. IterativeBridgeRetriever solves a 2-hop chain with zero lexical overlap between query and Hop-2.
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let filler = "The committee reviewed quarterly shipping records in London. ".repeat(30);
+    let hop1 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("story-1".to_owned()),
+                value: format!("{filler}\nDaniel picked up the football in the hallway.\n{filler}"),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let hop2 = engine
+        .remember_at(
+            RememberRequest {
+                subject: Some("story-2".to_owned()),
+                value: format!("{filler}\nDaniel walked straight into the conservatory.\n{filler}"),
+                ..Default::default()
+            },
+            DAY0 + 60,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                query: "Where is the football?".to_owned(),
+                limit: Some(5),
+                graph_hops: Some(2),
+                ..Default::default()
+            },
+            DAY0 + 120,
+            None,
+        )
+        .unwrap();
+    let ids: Vec<&str> = resp.hits.iter().map(|h| h.fact.id.as_str()).collect();
+    assert!(ids.contains(&hop1.fact.id.as_str()));
+    assert!(
+        ids.contains(&hop2.fact.id.as_str()),
+        "2-hop bridge entity 'Daniel' must surface Hop-2 conservatory fact, got {ids:?}"
+    );
+
+    // 2. HttpFactExtractor distills category-tagged atomic facts and user traits via OpenAI-compat endpoint.
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            Json(json!({
+                "choices": [{
+                    "message": {
+                        "content": "{\"facts\":[{\"category\":\"plant\",\"entity\":\"user\",\"fact\":\"Acquired a monstera deliciosa from sister\",\"date_hint\":\"2025-05-01\",\"is_update\":false}],\"traits\":[\"Avoids heavy fatty meals due to gallstone removal surgery\"]}"
+                    }
+                }]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let extractor = HttpFactExtractor::new(ExtractorConfig::new(
+        format!("http://{addr}"),
+        "mock-extractor",
+    ))
+    .unwrap();
+    let extracted = extractor
+        .extract_session(
+            "2025-05-01",
+            "user: My sister gifted me a monstera deliciosa and I avoid fatty meals after gallstone surgery.",
+        )
+        .await
+        .unwrap();
+    assert_eq!(extracted.facts.len(), 1);
+    assert_eq!(extracted.facts[0].category, "plant");
+    assert!(extracted.format_facts_block("2025-05-01").unwrap().contains("[plant]"));
+    assert!(extracted.format_traits_block("2025-05-01").unwrap().contains("gallstone"));
+
+    handle.abort();
+}
