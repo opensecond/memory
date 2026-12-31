@@ -80,7 +80,8 @@ fn api_error(err: &MemoryError) -> Response {
     let status = match err {
         MemoryError::ReadOnly
         | MemoryError::SpaceForbidden { .. }
-        | MemoryError::CrossSpaceDenied { .. } => StatusCode::FORBIDDEN,
+        | MemoryError::CrossSpaceDenied { .. }
+        | MemoryError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         MemoryError::InvalidSpace(_) | MemoryError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         MemoryError::NotFound(_) => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,

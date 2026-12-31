@@ -1,0 +1,23 @@
+[package]
+name = "opensecond-memory-blobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Pluggable object-storage backends (local safe filesystem + S3/MinIO/R2/GCS/OSS/COS configs), ref-counted resource catalog, provider allowlists, and HMAC-SHA256 presigned download URLs for opensecond-memory."
+repository.workspace = true
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

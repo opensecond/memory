@@ -273,6 +273,394 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
              updated_at INTEGER NOT NULL
          );
 
+         -- Enterprise Multi-Tenancy, ReBAC, API Keys, Settings & Audit
+         CREATE TABLE IF NOT EXISTS organizations (
+             id TEXT PRIMARY KEY NOT NULL,
+             slug TEXT NOT NULL UNIQUE,
+             name TEXT NOT NULL,
+             settings_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS workspaces (
+             id TEXT PRIMARY KEY NOT NULL,
+             org_id TEXT,
+             slug TEXT NOT NULL UNIQUE,
+             name TEXT NOT NULL,
+             storage_quota_bytes INTEGER NOT NULL DEFAULT 10737418240,
+             storage_used_bytes INTEGER NOT NULL DEFAULT 0,
+             settings_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS users (
+             id TEXT PRIMARY KEY NOT NULL,
+             email TEXT NOT NULL UNIQUE,
+             display_name TEXT NOT NULL DEFAULT '',
+             password_hash TEXT,
+             oidc_sub TEXT,
+             is_system_admin INTEGER NOT NULL DEFAULT 0,
+             status TEXT NOT NULL DEFAULT 'active',
+             last_workspace_id TEXT,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS rebac_tuples (
+             object_type TEXT NOT NULL,
+             object_id TEXT NOT NULL,
+             relation TEXT NOT NULL,
+             subject_type TEXT NOT NULL,
+             subject_id TEXT NOT NULL,
+             caveat_json TEXT NOT NULL DEFAULT '{}',
+             zookie_version INTEGER NOT NULL DEFAULT 1,
+             created_at INTEGER NOT NULL,
+             PRIMARY KEY (object_type, object_id, relation, subject_type, subject_id)
+         );
+
+         CREATE TABLE IF NOT EXISTS api_keys (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT,
+             name TEXT NOT NULL,
+             key_hash TEXT NOT NULL UNIQUE,
+             prefix TEXT NOT NULL,
+             scope_json TEXT NOT NULL,
+             capabilities_json TEXT NOT NULL DEFAULT '[]',
+             expires_at INTEGER,
+             revoked_at INTEGER,
+             last_used_at INTEGER,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS audit_events (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             principal_id TEXT NOT NULL,
+             principal_role TEXT NOT NULL,
+             action TEXT NOT NULL,
+             resource_type TEXT NOT NULL,
+             resource_id TEXT NOT NULL,
+             outcome TEXT NOT NULL,
+             details_json TEXT NOT NULL DEFAULT '{}',
+             receipt_signature TEXT,
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS audit_events_ws_time_idx
+             ON audit_events (workspace_id, created_at DESC);
+
+         CREATE TABLE IF NOT EXISTS system_settings (
+             key TEXT PRIMARY KEY NOT NULL,
+             value_json TEXT NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+
+         -- Enterprise Documents, Chunks, Revisions, Blobs, Wiki & Connectors
+         CREATE TABLE IF NOT EXISTS resource_blobs (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             backend_id TEXT NOT NULL,
+             backend_kind TEXT NOT NULL DEFAULT 'local',
+             object_key TEXT NOT NULL,
+             sha256 TEXT NOT NULL,
+             mime TEXT NOT NULL,
+             size_bytes INTEGER NOT NULL,
+             ref_count INTEGER NOT NULL DEFAULT 1,
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS resource_blobs_ws_sha_idx
+             ON resource_blobs (workspace_id, sha256);
+
+         CREATE TABLE IF NOT EXISTS documents (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             folder_path TEXT NOT NULL DEFAULT '',
+             title TEXT NOT NULL,
+             source_type TEXT NOT NULL,
+             datasource_id TEXT,
+             external_id TEXT,
+             file_hash TEXT NOT NULL DEFAULT '',
+             blob_id TEXT,
+             parse_status TEXT NOT NULL DEFAULT 'pending',
+             current_attempt INTEGER NOT NULL DEFAULT 1,
+             pending_subtasks INTEGER NOT NULL DEFAULT 0,
+             classification_tier TEXT NOT NULL DEFAULT 'internal',
+             profile_json TEXT NOT NULL DEFAULT '{}',
+             custom_metadata_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS documents_ws_space_idx
+             ON documents (workspace_id, space, updated_at DESC);
+
+         CREATE TABLE IF NOT EXISTS document_chunks (
+             id TEXT PRIMARY KEY NOT NULL,
+             document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+             space TEXT NOT NULL,
+             attempt INTEGER NOT NULL DEFAULT 1,
+             chunk_type TEXT NOT NULL DEFAULT 'text',
+             parent_chunk_id TEXT,
+             prev_chunk_id TEXT,
+             next_chunk_id TEXT,
+             context_header TEXT NOT NULL DEFAULT '',
+             content TEXT NOT NULL,
+             source_content TEXT NOT NULL,
+             content_revision INTEGER NOT NULL DEFAULT 1,
+             source_locators_json TEXT NOT NULL DEFAULT '[]',
+             generated_questions_json TEXT NOT NULL DEFAULT '[]',
+             metadata_json TEXT NOT NULL DEFAULT '{}',
+             status TEXT NOT NULL DEFAULT 'ready',
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS document_chunks_doc_attempt_idx
+             ON document_chunks (document_id, attempt, status);
+
+         CREATE TABLE IF NOT EXISTS chunk_revisions (
+             id TEXT PRIMARY KEY NOT NULL,
+             chunk_id TEXT NOT NULL REFERENCES document_chunks(id) ON DELETE CASCADE,
+             revision INTEGER NOT NULL,
+             content TEXT NOT NULL,
+             editor_principal TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS wiki_pages (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             slug TEXT NOT NULL,
+             folder_id TEXT,
+             page_type TEXT NOT NULL DEFAULT 'concept',
+             title TEXT NOT NULL,
+             body_md TEXT NOT NULL,
+             source_refs_json TEXT NOT NULL DEFAULT '[]',
+             in_links_json TEXT NOT NULL DEFAULT '[]',
+             out_links_json TEXT NOT NULL DEFAULT '[]',
+             contribution_version INTEGER NOT NULL DEFAULT 0,
+             version INTEGER NOT NULL DEFAULT 1,
+             status TEXT NOT NULL DEFAULT 'published',
+             updated_at INTEGER NOT NULL,
+             UNIQUE (workspace_id, space, slug)
+         );
+
+         CREATE TABLE IF NOT EXISTS wiki_page_contributions (
+             id TEXT PRIMARY KEY NOT NULL,
+             page_id TEXT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+             source_document_id TEXT NOT NULL,
+             body_md TEXT NOT NULL,
+             updated_at INTEGER NOT NULL,
+             UNIQUE (page_id, source_document_id)
+         );
+
+         CREATE TABLE IF NOT EXISTS wiki_page_revisions (
+             id TEXT PRIMARY KEY NOT NULL,
+             page_id TEXT NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+             version INTEGER NOT NULL,
+             body_md TEXT NOT NULL,
+             editor_principal TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS data_sources (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             name TEXT NOT NULL,
+             connector_type TEXT NOT NULL,
+             config_ciphertext TEXT NOT NULL,
+             schedule_json TEXT NOT NULL DEFAULT '{}',
+             conflict_strategy TEXT NOT NULL DEFAULT 'overwrite',
+             status TEXT NOT NULL DEFAULT 'active',
+             cursor_json TEXT NOT NULL DEFAULT '{}',
+             last_sync_at INTEGER,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS sync_logs (
+             id TEXT PRIMARY KEY NOT NULL,
+             datasource_id TEXT NOT NULL REFERENCES data_sources(id) ON DELETE CASCADE,
+             workspace_id TEXT NOT NULL,
+             status TEXT NOT NULL,
+             items_total INTEGER NOT NULL DEFAULT 0,
+             items_created INTEGER NOT NULL DEFAULT 0,
+             items_updated INTEGER NOT NULL DEFAULT 0,
+             items_deleted INTEGER NOT NULL DEFAULT 0,
+             items_skipped INTEGER NOT NULL DEFAULT 0,
+             items_failed INTEGER NOT NULL DEFAULT 0,
+             errors_json TEXT NOT NULL DEFAULT '[]',
+             started_at INTEGER NOT NULL,
+             finished_at INTEGER
+         );
+
+         -- Personalization, Models, FinOps Governance, Durable Jobs & Channels
+         CREATE TABLE IF NOT EXISTS memory_doc_affinity (
+             workspace_id TEXT NOT NULL,
+             principal_id TEXT NOT NULL,
+             document_id TEXT NOT NULL,
+             hit_count INTEGER NOT NULL DEFAULT 1,
+             last_cited_at INTEGER NOT NULL,
+             PRIMARY KEY (workspace_id, principal_id, document_id)
+         );
+
+         CREATE TABLE IF NOT EXISTS memory_topic_stats (
+             workspace_id TEXT NOT NULL,
+             principal_id TEXT NOT NULL,
+             topic_key TEXT NOT NULL,
+             label TEXT NOT NULL,
+             aliases_json TEXT NOT NULL DEFAULT '[]',
+             hit_count INTEGER NOT NULL DEFAULT 1,
+             promoted_fact_id TEXT,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (workspace_id, principal_id, topic_key)
+         );
+
+         CREATE TABLE IF NOT EXISTS models (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT,
+             is_builtin INTEGER NOT NULL DEFAULT 0,
+             model_type TEXT NOT NULL,
+             provider TEXT NOT NULL,
+             protocol TEXT NOT NULL,
+             endpoint TEXT NOT NULL,
+             model_name TEXT NOT NULL,
+             credentials_ciphertext TEXT,
+             capabilities_json TEXT NOT NULL DEFAULT '{}',
+             max_concurrency INTEGER NOT NULL DEFAULT 32,
+             pricing_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS model_governance_policies (
+             workspace_id TEXT PRIMARY KEY NOT NULL,
+             revision INTEGER NOT NULL DEFAULT 1,
+             budgets_json TEXT NOT NULL DEFAULT '[]',
+             failover_routes_json TEXT NOT NULL DEFAULT '[]',
+             pricing_overrides_json TEXT NOT NULL DEFAULT '{}',
+             updated_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS model_usage_events (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             model_id TEXT NOT NULL,
+             purpose TEXT NOT NULL,
+             principal_id TEXT NOT NULL,
+             status TEXT NOT NULL,
+             input_tokens INTEGER NOT NULL DEFAULT 0,
+             output_tokens INTEGER NOT NULL DEFAULT 0,
+             cost_micros INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS model_usage_days (
+             workspace_id TEXT NOT NULL,
+             day_utc TEXT NOT NULL,
+             dimension_key TEXT NOT NULL,
+             calls INTEGER NOT NULL DEFAULT 0,
+             tokens INTEGER NOT NULL DEFAULT 0,
+             cost_micros INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (workspace_id, day_utc, dimension_key)
+         );
+
+         CREATE TABLE IF NOT EXISTS model_circuits (
+             workspace_id TEXT NOT NULL,
+             route_id TEXT NOT NULL,
+             model_id TEXT NOT NULL,
+             consecutive_failures INTEGER NOT NULL DEFAULT 0,
+             open_until INTEGER,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (workspace_id, route_id, model_id)
+         );
+
+         CREATE TABLE IF NOT EXISTS durable_jobs (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT,
+             pool TEXT NOT NULL,
+             task_type TEXT NOT NULL,
+             state TEXT NOT NULL,
+             fence_token INTEGER NOT NULL DEFAULT 0,
+             lease_holder TEXT,
+             lease_expires_at INTEGER,
+             attempts INTEGER NOT NULL DEFAULT 0,
+             max_retries INTEGER NOT NULL DEFAULT 3,
+             envelope_json TEXT NOT NULL,
+             updated_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS durable_jobs_pool_state_idx
+             ON durable_jobs (pool, state, updated_at ASC);
+
+         CREATE TABLE IF NOT EXISTS durable_checkpoints (
+             id TEXT PRIMARY KEY NOT NULL,
+             job_id TEXT NOT NULL REFERENCES durable_jobs(id) ON DELETE CASCADE,
+             seq INTEGER NOT NULL,
+             step_label TEXT NOT NULL,
+             digest_hex TEXT NOT NULL,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS durable_dead_letters (
+             job_id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             pool TEXT NOT NULL,
+             envelope_json TEXT NOT NULL,
+             error TEXT NOT NULL,
+             attempts INTEGER NOT NULL,
+             failed_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS mcp_endpoints (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             name TEXT NOT NULL,
+             token_hash TEXT NOT NULL UNIQUE,
+             space_allowlist_json TEXT NOT NULL DEFAULT '[]',
+             tool_groups_json TEXT NOT NULL DEFAULT '[]',
+             rpm_limit INTEGER NOT NULL DEFAULT 60,
+             enabled INTEGER NOT NULL DEFAULT 1,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS embed_channels (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             name TEXT NOT NULL,
+             publish_token_hash TEXT NOT NULL UNIQUE,
+             allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+             theme_json TEXT NOT NULL DEFAULT '{}',
+             rate_limit_per_min INTEGER NOT NULL DEFAULT 30,
+             rate_limit_per_day INTEGER NOT NULL DEFAULT 10000,
+             enabled INTEGER NOT NULL DEFAULT 1,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS webhooks (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             channel_id TEXT,
+             url TEXT NOT NULL,
+             secret_ciphertext TEXT NOT NULL,
+             events_json TEXT NOT NULL DEFAULT '[]',
+             enabled INTEGER NOT NULL DEFAULT 1,
+             created_at INTEGER NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS evaluation_runs (
+             id TEXT PRIMARY KEY NOT NULL,
+             workspace_id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             dataset_name TEXT NOT NULL,
+             status TEXT NOT NULL,
+             metrics_json TEXT NOT NULL DEFAULT '{}',
+             security_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL,
+             finished_at INTEGER
+         );
+
          COMMIT;",
     )
     .map_err(|e| MemoryError::Storage(e.to_string()))?;
@@ -321,5 +709,49 @@ mod tests {
             PathBuf::from("data/m.db")
         );
         assert_eq!(path_with(&[]), PathBuf::from("memory.db"));
+    }
+
+    #[test]
+    fn enterprise_sqlite_schema_initializes_all_tables_idempotently() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_connection(&conn).unwrap();
+        init_connection(&conn).unwrap();
+        for table in [
+            "organizations",
+            "workspaces",
+            "users",
+            "rebac_tuples",
+            "api_keys",
+            "audit_events",
+            "resource_blobs",
+            "documents",
+            "document_chunks",
+            "chunk_revisions",
+            "wiki_pages",
+            "wiki_page_contributions",
+            "data_sources",
+            "sync_logs",
+            "memory_doc_affinity",
+            "memory_topic_stats",
+            "models",
+            "model_governance_policies",
+            "model_usage_days",
+            "model_circuits",
+            "durable_jobs",
+            "durable_dead_letters",
+            "mcp_endpoints",
+            "embed_channels",
+            "webhooks",
+            "evaluation_runs",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing enterprise table '{table}'");
+        }
     }
 }

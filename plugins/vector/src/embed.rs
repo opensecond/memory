@@ -152,12 +152,11 @@ pub fn encode_vector(vec: &[f32]) -> Vec<u8> {
 
 /// Decodes little-endian bytes back into an `f32` vector.
 pub fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        let arr: [u8; 4] = chunk.try_into().ok()?;
+    for &arr in bytes.as_chunks::<4>().0 {
         let val = f32::from_le_bytes(arr);
         if !val.is_finite() {
             return None;

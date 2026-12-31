@@ -6,11 +6,15 @@
 //! library facade so embedded consumers can depend on `opensecond-memory` with
 //! `default-features = false` (zero `rusqlite` / `libsqlite3-sys` conflict).
 
+pub use opensecond_memory_auth as auth;
+pub use opensecond_memory_blobs as blobs;
+pub use opensecond_memory_jobs as jobs;
 pub use opensecond_memory_kernel::{cognition, mnemonic};
 pub use opensecond_memory_plugin_vector::{affinity, embed};
 #[cfg(feature = "postgres")]
 pub use opensecond_memory_postgres::{schema as postgres_schema, store as postgres_store};
-pub use opensecond_memory_sdk::{error, space, types};
+pub use opensecond_memory_sdk::{enterprise, error, space, types};
+pub use opensecond_memory_security as security;
 #[cfg(feature = "sqlite")]
 pub use opensecond_memory_sqlite::schema;
 

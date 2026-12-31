@@ -162,4 +162,68 @@ fn stores_are_isolated_from_each_other_and_from_plugins() {
             .all(|d| !d.starts_with("opensecond-memory-plugin-")),
         "stores/postgres must NEVER depend on any plugin crate"
     );
+
+    let blob_deps = direct_deps(&workspace_root().join("stores/blobs/Cargo.toml"));
+    assert!(blob_deps.contains("opensecond-memory-sdk"));
+    assert!(!blob_deps.contains("rusqlite"));
+    assert!(!blob_deps.contains("sqlx"));
+    assert!(!blob_deps.contains("opensecond-memory-kernel"));
+}
+
+#[test]
+fn enterprise_foundation_crates_respect_zero_db_and_plugin_isolation() {
+    for crate_name in ["memory-security", "memory-auth", "memory-jobs"] {
+        let deps = direct_deps(&workspace_root().join(format!("crates/{crate_name}/Cargo.toml")));
+        assert!(
+            deps.contains("opensecond-memory-sdk"),
+            "crates/{crate_name} must depend on `opensecond-memory-sdk`"
+        );
+        for forbidden in [
+            "rusqlite",
+            "sqlx",
+            "axum",
+            "clap",
+            "opensecond-memory-kernel",
+            "opensecond-memory-sqlite",
+            "opensecond-memory-postgres",
+        ] {
+            assert!(
+                !deps.contains(forbidden),
+                "crates/{crate_name} must NEVER depend on `{forbidden}`"
+            );
+        }
+        assert!(
+            deps.iter()
+                .all(|d| !d.starts_with("opensecond-memory-plugin-")),
+            "crates/{crate_name} must NEVER depend on any plugin crate"
+        );
+    }
+}
+
+#[test]
+fn static_security_ratchet_forbids_bare_reqwest_client_new_in_enterprise_crates() {
+    // Enterprise crates outside `memory-security` must use `memory_security::ssrf_safe_http_client`
+    // rather than constructing unguarded `reqwest::Client::new()` instances.
+    for dir_name in [
+        "crates/memory-auth/src",
+        "crates/memory-jobs/src",
+        "stores/blobs/src",
+    ] {
+        let dir = workspace_root().join(dir_name);
+        if !dir.exists() {
+            continue;
+        }
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let src = fs::read_to_string(&path).unwrap();
+            assert!(
+                !src.contains("reqwest::Client::new("),
+                "security ratchet: {} must not call bare `reqwest::Client::new()`; use `opensecond_memory_security::ssrf_safe_http_client`",
+                path.display()
+            );
+        }
+    }
 }

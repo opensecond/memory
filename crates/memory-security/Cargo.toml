@@ -1,0 +1,23 @@
+[package]
+name = "opensecond-memory-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Enterprise security primitives for opensecond-memory: IPv4/IPv6 IP classification, DNS-pinned SSRF guards, opensecond-vault AAD envelope encryption, origin-bound secret redaction, sliding-window rate limiting, and upload/storage quota guards."
+repository.workspace = true
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+opensecond-vault = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+
+[lints]
+workspace = true
