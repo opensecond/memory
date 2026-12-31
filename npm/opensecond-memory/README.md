@@ -10,7 +10,7 @@ Requires Node.js >= 18 and has zero runtime npm dependencies.
 npx -y @opensecond/memory mcp --space personal
 ```
 
-On first run, it downloads the matching precompiled binary from the `v0.1.0` GitHub Release, verifies its SHA-256 against `SHA256SUMS.txt`, extracts and caches it under `~/.cache/opensecond-memory/bin/0.1.0/`, and executes it with `stdio: "inherit"`. All download diagnostics are written to `stderr` so MCP JSON-RPC framing over `stdout` stays clean.
+On first run, it downloads the matching precompiled binary from the `v0.2.0` GitHub Release, verifies its SHA-256 against `SHA256SUMS.txt`, extracts and caches it under `~/.cache/opensecond-memory/bin/0.2.0/`, and executes it with `stdio: "inherit"`. All download diagnostics are written to `stderr` so MCP JSON-RPC framing over `stdout` stays clean.
 
 ## Environment Variables
 

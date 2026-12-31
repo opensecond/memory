@@ -111,7 +111,7 @@ $install = [scriptblock]::Create((irm $installer))
 & $install -Update
 ```
 
-`--version 0.1.0` and `--install-dir /usr/local/bin` pin a release and choose a folder.
+`--version 0.2.0` and `--install-dir /usr/local/bin` pin a release and choose a folder.
 
 </details>
 

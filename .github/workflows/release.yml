@@ -45,7 +45,7 @@ jobs:
           cargo_ver=$(python3 - <<'PY'
           import tomllib
           with open("Cargo.toml", "rb") as f:
-              print(tomllib.load(f)["package"]["version"])
+              print(tomllib.load(f)["workspace"]["package"]["version"])
           PY
           )
           npm_ver=$(python3 - <<'PY'
@@ -96,6 +96,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Linux is built on the oldest image on offer. On a newer one, the program prints a warning
+        # about its C library before every command on Ubuntu 22.04 and Debian 12.
         include:
           - target: aarch64-apple-darwin
             os: macos-15
@@ -106,11 +108,11 @@ jobs:
             ext: tar.gz
             cross: false
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             ext: tar.gz
             cross: false
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             ext: tar.gz
             cross: true
           - target: x86_64-pc-windows-msvc
