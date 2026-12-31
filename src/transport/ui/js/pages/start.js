@@ -12,6 +12,7 @@ import { clarity, Icon, IconButton, Keys, modKey, Moon, PHONE, SpaceTag, useMedi
 import { MemoryRow } from '../ui/card.js';
 import { compose } from '../ui/composer.js';
 import { MapCanvas } from '../ui/map.js';
+import { Shore } from '../ui/pictures.js';
 import { Connect } from './room.js';
 
 export function Start() {
@@ -85,6 +86,8 @@ function AskBox({ text, asking, busy, writable }) {
   </form>`;
 }
 
+const ROW = 92; // Characters that fit on one line of suggestions.
+
 /** A few real topics to start from, so nobody faces an empty box. */
 function Openers({ memories }) {
   const topics = useMemo(() => {
@@ -92,7 +95,8 @@ function Openers({ memories }) {
     for (const m of memories) if (m.shelf) shelves.set(m.shelf, (shelves.get(m.shelf) ?? 0) + 1);
     const names = [...shelves].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).map(([name]) => name);
     const rest = [...memories].sort((a, b) => b.pinned - a.pinned || b.created_at - a.created_at).map((m) => m.label);
-    return [...new Set([...names, ...rest])].filter((name) => name.length < 36 && !name.endsWith('…')).slice(0, 4);
+    let room = ROW;
+    return [...new Set([...names, ...rest])].filter((name) => name.length < 36 && !name.endsWith('…')).slice(0, 4).filter((name) => (room -= name.length) >= 0);
   }, [memories]);
   return html`<div class="openers">${topics.map((topic) => html`<button type="button" dir="auto" onClick=${() => ask(topic)}>${topic}</button>`)}</div>`;
 }
@@ -176,11 +180,3 @@ function Empty({ writable }) {
     <${Connect} plain />
   </main>`;
 }
-
-/** An empty island, waiting for its first memory. */
-const Shore = () => html`<svg class="shore" viewBox="0 0 360 170" aria-hidden="true" fill="none">
-  <path d="M42 92c-4-34 38-66 92-70 60-5 92-8 138 12 42 18 62 48 40 78-24 34-88 42-150 40C96 150 47 134 42 92z" fill="var(--h0)" fill-opacity=".09" stroke="var(--h0)" stroke-opacity=".55" />
-  <path d="M92 90c0-24 34-40 78-42 52-2 92 8 92 36s-44 40-92 40c-44 0-78-10-78-34z" fill="var(--h0)" fill-opacity=".07" stroke="var(--h0)" stroke-opacity=".4" />
-  <path d="M142 86c4-14 24-20 46-18 20 2 32 10 28 22s-24 16-44 14-34-6-30-18z" fill="var(--h0)" fill-opacity=".08" stroke="var(--h0)" stroke-opacity=".35" />
-  <circle cx="180" cy="86" r="7" stroke="var(--ink)" stroke-opacity=".5" stroke-dasharray="3 3" />
-</svg>`;

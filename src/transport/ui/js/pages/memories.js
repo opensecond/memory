@@ -12,6 +12,7 @@ import { canWrite, get, keep, linkTo, openMemory, recall, shownLessons, shownMem
 import { Count, Icon, Moon, SpaceTag } from '../ui/bits.js';
 import { Masonry } from '../ui/card.js';
 import { compose } from '../ui/composer.js';
+import { OneForAll, OneStory, Shore } from '../ui/pictures.js';
 import { Prose } from '../ui/prose.js';
 
 function Head({ title, page, children }) {
@@ -44,7 +45,7 @@ export function Memories() {
         <button type="button" aria-pressed=${by === 'topic'} onClick=${() => choose('topic')}>By topic</button></div>
     <//>
     ${!list.length
-      ? html`<div class="nothing"><h2>${text ? 'No memory has those words' : 'Nothing here yet'}</h2>
+      ? html`<div class="nothing">${!text && html`<${Shore} />`}<h2>${text ? 'No memory has those words' : 'Nothing here yet'}</h2>
           ${writable && html`<button type="button" class="btn line" onClick=${() => compose({ text })}><${Icon} name="plus" size=${16} /> Remember ${text ? html`<q>${text}</q>` : 'something'}</button>`}</div>`
       : by === 'topic' && !text ? html`<${Topics} memories=${list} />` : html`<${Masonry} memories=${list} wanted=${wanted} />`}
   </main>`;
@@ -77,9 +78,10 @@ export function Rules() {
   const writable = use(canWrite);
   const standing = rules.filter((r) => r.status === 'standing');
   const trial = rules.filter((r) => r.status === 'trial');
+  const add = writable && html`<button type="button" class="btn line" onClick=${() => compose({ kind: 'rule' })}><${Icon} name="plus" size=${16} /> Add a rule</button>`;
   return html`<main class="page">
-    <${Head} title="Rules" page="rules">${writable && html`<button type="button" class="btn line" onClick=${() => compose({ kind: 'rule' })}><${Icon} name="plus" size=${16} /> Add a rule</button>`}<//>
-    ${!rules.length && html`<div class="nothing"><h2>No rules yet</h2><p>When you correct an app, it writes the lesson here. You decide whether it becomes a rule for all of them.</p></div>`}
+    <${Head} title="Rules" page="rules">${rules.length > 0 && add}<//>
+    ${!rules.length && html`<div class="nothing"><${OneForAll} /><h2>No rules yet</h2><p>When you correct an app, it writes the lesson here. You decide whether it becomes a rule for all of them.</p>${add}</div>`}
     <div class="rules">
       ${trial.length > 0 && html`<section><h2>On trial <${Count} n=${trial.length} /></h2><p class="lead">Your apps try these. Keep the ones that help.</p>
         ${trial.map((rule) => html`<${RuleRow} key=${rule.lesson_id} rule=${rule} writable=${writable} />`)}</section>`}
@@ -126,12 +128,13 @@ export function Digests() {
   if (!view) return html`<main class="page"><${Head} title="Digests" page="digests" /></main>`;
   const last = Math.max(0, ...view.cursors.map((c) => c.updated_at));
   const digests = readable(view.living_rollups);
+  const write = writable && html`<button type="button" class="btn line" disabled=${busy} onClick=${refresh}>${busy ? 'Reading…' : digests.length ? 'Write again' : 'Write digests'}</button>`;
   return html`<main class="page">
     <${Head} title="Digests" page="digests">
       ${last > 0 && html`<span class="aside">Written ${ago(last)}</span>`}
-      ${writable && html`<button type="button" class="btn line" disabled=${busy} onClick=${refresh}>${busy ? 'Reading…' : digests.length ? 'Write again' : 'Write digests'}</button>`}
+      ${digests.length > 0 && write}
     <//>
-    ${!digests.length && html`<div class="nothing"><h2>No digests yet</h2><p>A digest pulls ${count(memories.length, 'memory')} together by topic, person and time, so long questions get short answers.</p></div>`}
+    ${!digests.length && html`<div class="nothing"><${OneStory} /><h2>No digests yet</h2><p>A digest pulls ${count(memories.length, 'memory')} together by topic, person and time, so long questions get short answers.</p>${memories.length > 0 && write}</div>`}
     <div class="digests">${digests.map((d) => html`<${Digest} key=${`${d.space}|${d.kind}|${d.rollup_key}`} digest=${d} />`)}</div>
   </main>`;
 }

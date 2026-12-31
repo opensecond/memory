@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { contours, ringsToPath } from '../js/map/contours.js';
 import { chance, layout } from '../js/map/layout.js';
+import { meets, placeName } from '../js/map/names.js';
 import { boundsOf, buildScene, moonPhase } from '../js/map/scene.js';
 
 /** The part of the browser's path the scene uses. */
@@ -98,6 +99,34 @@ test('height lines are closed rings around every memory', () => {
   }
   assert.deepEqual(contours([], [0.2, 0.9]), [[], []]);
   assert.equal(ringsToPath(shore, new Path2D()).steps, shore.reduce((sum, ring) => sum + ring.length, 0));
+});
+
+test('names of Spaces stand on their land, beside it, or below it, but never on each other', () => {
+  const free = { left: 0, right: 390, top: 60, bottom: 700 };
+  const size = { w: 140, h: 16 };
+  const island = (x, y) => ({ left: x - 30, right: x + 30, top: y - 30, bottom: y + 30, peak: x, foot: x });
+  const boxOf = ({ x, y }) => ({ x, y, w: size.w, h: size.h });
+  const place = (land, names = [], marks = []) => placeName({ land, size, free, names, marks });
+
+  const alone = place(island(200, 300));
+  assert.ok(alone.x === 130 && alone.y < 270, 'centred above its land');
+  assert.equal(place(island(30, 300)).x, 10, 'stays on the canvas');
+
+  // A row of small islands, closer together than their names are wide.
+  const names = [];
+  for (const land of [island(80, 400), island(160, 400), island(240, 410), island(320, 390)]) {
+    const spot = place(land, names);
+    if (!spot) continue;
+    const box = boxOf(spot);
+    assert.ok(!names.some((name) => meets(box, name)));
+    assert.ok(box.x < land.right && box.x + box.w > land.left, 'touches its own land');
+    names.push(box);
+  }
+  assert.ok(names.length >= 3);
+
+  const point = { x: 195, y: 240, w: 12, h: 30 };
+  assert.ok(!meets(boxOf(place(island(200, 300), [], [point])), point), 'keeps off a memory if it can');
+  assert.equal(place(island(200, 300), [{ x: 0, y: 0, w: 390, h: 700 }]), null, 'stays away when there is no room');
 });
 
 test('the moon wanes slowly and never disappears', () => {

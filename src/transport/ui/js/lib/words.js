@@ -148,6 +148,18 @@ export function differences(a, b) {
   return runs;
 }
 
+/** Paths, addresses, and names in code. A word inside one says little about the text around it. */
+const CODED = /[\\/_]|\p{L}[.:]\p{L}/u;
+
+/** How many of the wanted words a text uses. Those it only uses inside a path count half. */
+function covers(text, wanted) {
+  const [plain, coded] = [[], []];
+  for (const [chunk] of text.matchAll(/\S+/g)) (CODED.test(chunk) ? coded : plain).push(chunk);
+  const [said, named] = [plain, coded].map((chunks) => fold(chunks.join(' ')).match(TOKEN) ?? []);
+  const uses = (words, term) => words.some((word) => matches(word, term));
+  return wanted.reduce((sum, term) => sum + (uses(said, term) ? 1 : uses(named, term) ? 0.5 : 0), 0);
+}
+
 /**
  * The part of a memory that answers a question: the block that uses most of its words, or the
  * opening when the match was by meaning alone.
@@ -155,29 +167,42 @@ export function differences(a, b) {
 export function passage(source, query, limit = 320) {
   const wanted = terms(query);
   const parts = [];
+  const add = (block, list) => {
+    const text = plainText(block);
+    if (text) parts.push({ text, list });
+  };
   const collect = (blocks) => {
-    for (const block of blocks) {
-      if (block.t === 'ul' || block.t === 'ol') {
+    blocks.forEach((block, i) => {
+      if (LIST.has(block.t)) {
         for (const item of block.items) {
-          parts.push(blockText({ t: 'p', c: item.c }));
+          add({ t: 'p', c: item.c }, item.sub[0]);
           collect(item.sub);
         }
       } else if (block.t === 'quote') collect(block.c);
-      else if (block.t !== 'hr' && block.t !== 'h') parts.push(blockText(block));
-    }
+      else if (block.t !== 'hr' && block.t !== 'h') add(block, blocks[i + 1]);
+    });
   };
   collect(parse(source));
-  const texts = parts.map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  if (!texts.length) return '';
+  if (!parts.length) return '';
 
-  let best = texts[0];
+  let best = parts[0];
   let bestScore = 0;
-  for (const text of texts) {
-    const words = fold(text).match(TOKEN) ?? [];
-    const hits = wanted.filter((term) => words.some((word) => matches(word, term))).length;
-    if (hits > bestScore) [best, bestScore] = [text, hits];
+  for (const part of parts) {
+    const score = covers(part.text, wanted);
+    if (score > bestScore) [best, bestScore] = [part, score];
   }
-  return around(best, wanted, limit);
+  // A line that announces a list says nothing without it.
+  const more = best.text.endsWith(':') && LIST.has(best.list?.t) ? ` ${listed(best.list)}` : '';
+  return around(best.text + more, wanted, limit);
+}
+
+const LIST = new Set(['ul', 'ol']);
+const plainText = (block) => blockText(block).replace(/\s+/g, ' ').trim();
+
+/** The first items of a list on one line. */
+function listed({ t, items }) {
+  const texts = items.slice(0, 8).map((item) => plainText({ t: 'p', c: item.c }).replace(/[.;,:]$/, ''));
+  return t === 'ol' ? texts.map((text, i) => `${i + 1}) ${text}`).join(' ') : texts.join('; ');
 }
 
 /** Trims a long passage to a window around its first matching word. */

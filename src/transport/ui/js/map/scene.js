@@ -4,9 +4,9 @@ import { contours, ringsToPath } from './contours.js';
 import { layout } from './layout.js';
 
 /** Lines in the water around a land, from the shore outwards. */
-const RIPPLES = [0.15, 0.085, 0.045];
+export const RIPPLES = [0.15, 0.085, 0.045];
 /** Heights that get a layer of their own. One memory alone rises a little above 1. */
-const LAYERS = [0.23, 0.47, 0.74, 1.04, 1.38, 1.76, 2.2, 2.8, 3.6];
+export const LAYERS = [0.23, 0.47, 0.74, 1.04, 1.38, 1.76, 2.2, 2.8, 3.6];
 
 /** Labels are horizontal, so wide screens get wider land. */
 const STRETCH = 1.36;
@@ -106,7 +106,9 @@ export function buildScene({ memories, ideas, links, near, hues, known, homes, t
     const xs = shore.map((p) => p[0]);
     const ys = shore.map((p) => p[1]);
     const top = Math.min(...ys);
-    const peak = shore.filter((p) => p[1] < top + 14).map((p) => p[0]);
+    const bottom = Math.max(...ys);
+    /** The middle of the shore along its highest or lowest part. */
+    const middleOf = (points) => (Math.min(...points.map((p) => p[0])) + Math.max(...points.map((p) => p[0]))) / 2;
     return {
       space: land.space,
       hue: hues[land.space],
@@ -116,8 +118,9 @@ export function buildScene({ memories, ideas, links, near, hues, known, homes, t
       left: Math.min(...xs),
       right: Math.max(...xs),
       top,
-      bottom: Math.max(...ys),
-      labelX: (Math.min(...peak) + Math.max(...peak)) / 2,
+      bottom,
+      peak: middleOf(shore.filter((p) => p[1] < top + 14)),
+      foot: middleOf(shore.filter((p) => p[1] > bottom - 14)),
     };
   });
 

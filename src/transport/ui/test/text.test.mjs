@@ -237,6 +237,19 @@ test('the passage is the part that answers', () => {
   assert.ok(long.includes('anchor') && long.length < 340);
 });
 
+test('a sentence answers better than a file path with the same words', () => {
+  const source = 'Files: boats/colour/chart.md and boats_colour.json\n\nEvery boat gets the colour of its harbour.';
+  assert.equal(passage(source, 'boat colour'), 'Every boat gets the colour of its harbour.');
+  assert.equal(passage('We start on Friday.\n\nSee docs/tides/readme.md', 'tides'), 'See docs/tides/readme.md');
+});
+
+test('a line that announces a list brings the list along', () => {
+  const source = 'Notes.\n\nThe crew packs three things:\n\n1. Rope.\n2. A lamp;\n3. Dry socks';
+  assert.equal(passage(source, 'what does the crew pack'), 'The crew packs three things: 1) Rope 2) A lamp 3) Dry socks');
+  assert.equal(passage('Before we leave:\n- check the tide\n- fill the tank', 'leave'), 'Before we leave: check the tide; fill the tank');
+  assert.equal(passage('The crew says:\n\nNothing else.', 'crew'), 'The crew says:');
+});
+
 test('two versions show only what differs', () => {
   const [before, after] = differences('Bread rests one hour before baking', 'Bread rests two hours before baking');
   assert.equal(before.map((run) => run.v).join(''), 'Bread rests one hour before baking');

@@ -4,6 +4,7 @@
 // full map page (pan, zoom, and drag from one memory to another to link them).
 
 import { spaceParts } from '../lib/hues.js';
+import { meets, placeName } from './names.js';
 import { boundsOf } from './scene.js';
 
 const TAU = Math.PI * 2;
@@ -165,10 +166,11 @@ export function drawPatch(canvas, scene, theme, { id, zoom = 1, shiftX = 0, shif
     ctx.textRendering = 'geometricPrecision';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const taken = [{ x: node.x * zoom + ox - 20, y: node.y * zoom + oy - 20, w: 40, h: 40 }];
+    const room = { left: 0, top: 0, right: box.width, bottom: box.height };
     ctx.font = `500 12px ${FACE}`;
     for (const otherId of near) {
       const other = scene.byId.get(otherId);
-      placeLabel(ctx, theme, other.label, other.x * zoom + ox, other.y * zoom + oy, other.r * zoom, taken, box, theme.soft);
+      placeLabel(ctx, theme, other.label, other.x * zoom + ox, other.y * zoom + oy, other.r * zoom, taken, room, theme.soft);
     }
   }
 }
@@ -181,20 +183,20 @@ function ring(ctx, x, y, r, colour, width) {
   ctx.stroke();
 }
 
-/** Writes a name beside a point if it fits. `air` is the free room it needs from other names. */
-function placeLabel(ctx, theme, text, x, y, r, taken, box, colour, { must = false, air = 0 } = {}) {
+/** Writes a name beside a point if `room` has space for it. `air` is what it keeps from other names. */
+function placeLabel(ctx, theme, text, x, y, r, taken, room, colour, { must = false, air = 0 } = {}) {
   const w = ctx.measureText(text).width;
   const h = 16;
   const gap = r + 6;
   const spots = [
-    { x: x + gap, y: y - h / 2 },
-    { x: x - gap - w, y: y - h / 2 },
-    { x: x - w / 2, y: y + gap - 1 },
-    { x: x - w / 2, y: y - gap - h + 1 },
+    { x: x + gap, y: y - h / 2, w, h },
+    { x: x - gap - w, y: y - h / 2, w, h },
+    { x: x - w / 2, y: y + gap - 1, w, h },
+    { x: x - w / 2, y: y - gap - h + 1, w, h },
   ];
   const free = (s) =>
-    s.x > 6 && s.y > 4 && s.x + w < box.width - 6 && s.y + h < box.height - 4 &&
-    !taken.some((t) => s.x < t.x + t.w && s.x + w > t.x && s.y < t.y + t.h && s.y + h > t.y);
+    s.x > room.left + 6 && s.y > room.top + 4 && s.x + w < room.right - 6 && s.y + h < room.bottom - 4 &&
+    !taken.some((t) => meets(s, t));
   const spot = spots.find(free) ?? (must ? spots[0] : null);
   if (!spot) return false;
   taken.push({ x: spot.x - 4 - air, y: spot.y - 1 - air / 2, w: w + 8 + air * 2, h: h + 2 + air });
@@ -748,15 +750,20 @@ export class Chart {
   /** Names appear as room allows: Spaces first, then answers, then what is near the pointer. */
   labels(ox, oy, k) {
     const { ctx, scene, theme, view } = this;
-    const box = { width: this.width, height: this.height };
+    const free = this.room();
+    // Names stay clear of the panels at the sides; above and below the whole canvas is theirs.
+    const room = { left: free.left, right: free.right, top: 0, bottom: this.height };
     const at = (node) => [node.dx * k + ox, node.dy * k + oy];
     const shown = ctx.globalAlpha;
     const taken = [];
+    const marks = []; // The points without their drift, so that no name of a Space moves with it.
     for (const node of scene.nodes) {
       if (view.hits && !view.hits.has(node.id)) continue;
       const [x, y] = at(node);
       const r = node.r * Math.pow(k, 0.68) + 1;
       taken.push({ x: x - r, y: y - r, w: r * 2, h: r * 2 });
+      const above = view.hits ? 24 : 0;
+      marks.push({ x: node.sx * k + ox - r, y: node.sy * k + oy - r - above, w: r * 2, h: r * 2 + above });
     }
 
     if (view.hits) {
@@ -783,10 +790,12 @@ export class Chart {
     }
 
     this.titles = [];
-    const free = this.room();
-    for (const land of scene.lands) {
+    const least = this.width < 480 ? 15.5 : 17;
+    const size = this.glance ? least : clamp(14 + 6 * k, least, 24);
+    // The chosen Space comes first, so its name is never the one that finds no room.
+    const lands = view.space ? [...scene.lands].sort((a, b) => (b.space === view.space) - (a.space === view.space)) : scene.lands;
+    for (const land of lands) {
       const { prefix, name } = spaceParts(land.space);
-      const size = this.glance ? 17 : clamp(14 + 6 * k, 17, 24);
       ctx.letterSpacing = '-.02em';
       ctx.font = `600 ${size}px ${FACE}`;
       const nameW = ctx.measureText(name).width;
@@ -799,12 +808,17 @@ export class Chart {
       const seen = {
         left: Math.max(free.left, land.left * k + ox),
         right: Math.min(free.right, land.right * k + ox),
-        top: Math.max(free.top, land.top * k + oy - size - 9),
+        top: land.top * k + oy,
         bottom: Math.min(free.bottom, land.bottom * k + oy),
+        peak: land.peak * k + ox,
+        foot: land.foot * k + ox,
       };
-      if (seen.right - seen.left < Math.min(56, (land.right - land.left) * k) || seen.bottom - seen.top < size + 14) continue;
-      const x = clamp(land.labelX * k + ox - w / 2, Math.max(free.left + 10, seen.left - w / 2), Math.max(free.left + 10, Math.min(free.right - w - 10, seen.right - w / 2)));
-      const y = seen.top;
+      const high = seen.top - size - 9;
+      if (seen.right - seen.left < Math.min(56, (land.right - land.left) * k) || seen.bottom - Math.max(free.top, high) < size + 14) continue;
+      // Close up, points pass under the names all the time; dodging them would only be restless.
+      const place = placeName({ land: seen, size: { w, h: size }, free, names: this.titles, marks: high < free.top ? [] : marks });
+      if (!place) continue;
+      const { x, y } = place;
       const quiet = view.space && land.space !== view.space ? 0.4 : 1;
       ctx.globalAlpha = shown * quiet;
       const mid = y + size / 2;
@@ -830,7 +844,7 @@ export class Chart {
       const [x, y] = at(node);
       if (x < -40 || y < -20 || x > this.width + 40 || y > this.height + 20) return false;
       ctx.font = `${weight} 12.5px ${FACE}`;
-      const fits = placeLabel(ctx, theme, node.label, x, y, node.r * Math.pow(k, 0.68), taken, box, colour, { must, air });
+      const fits = placeLabel(ctx, theme, node.label, x, y, node.r * Math.pow(k, 0.68), taken, room, colour, { must, air });
       if (fits) named.add(node.id);
       return fits;
     };
@@ -854,18 +868,18 @@ export class Chart {
         const x = shelf.x * k + ox - w / 2;
         const y = shelf.y * k + oy - 28;
         const spot = { x: x - 5, y: y - 2, w: w + 10, h: 20 };
-        if (taken.some((t) => spot.x < t.x + t.w && spot.x + spot.w > t.x && spot.y < t.y + t.h && spot.y + spot.h > t.y)) continue;
+        if (taken.some((t) => meets(spot, t))) continue;
         halo(ctx, theme, text, x, y + 8, theme.soft);
         taken.push(spot);
       }
     }
     // At a glance each land names only what stands out; closer in, names fill the free room.
-    const room = new Map(scene.lands.map((land) => [land.space, this.glance ? clamp(Math.round(land.count * 0.2), 1, 5) : Infinity]));
+    const left = new Map(scene.lands.map((land) => [land.space, this.glance ? clamp(Math.round(land.count * 0.2), 1, 5) : Infinity]));
     const air = this.glance ? 12 : clamp(16 - 9 * k, 0, 9);
     for (const node of scene.ranked) {
-      if (!inView(node) || !room.get(node.space)) continue;
+      if (!inView(node) || !left.get(node.space)) continue;
       const main = node.pinned || node.degree > 2;
-      if (name(node, main ? theme.ink : node.idea ? theme.dim : theme.soft, main ? 600 : 500, false, air)) room.set(node.space, room.get(node.space) - 1);
+      if (name(node, main ? theme.ink : node.idea ? theme.dim : theme.soft, main ? 600 : 500, false, air)) left.set(node.space, left.get(node.space) - 1);
     }
   }
 }

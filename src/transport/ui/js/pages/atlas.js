@@ -7,6 +7,7 @@ import { canWrite, closeMemory, get, keep, openMemory, recall, set, use } from '
 import { Icon, IconButton, Moon, PHONE, SpaceTag, useMedia } from '../ui/bits.js';
 import { compose } from '../ui/composer.js';
 import { MapCanvas } from '../ui/map.js';
+import { Shore } from '../ui/pictures.js';
 
 export function Atlas() {
   const { memories, links, space, selected, writable, scene } = use((s) => ({ memories: s.memories, links: s.links, space: s.space, selected: s.route.open, writable: canWrite(s), scene: s.scene }));
@@ -30,7 +31,7 @@ export function Atlas() {
       : { key: `all ${space} ${Boolean(selected)}` };
 
   if (!memories.length) {
-    return html`<main class="atlas"><div class="atlas-empty"><h1>The map starts with one memory</h1>
+    return html`<main class="atlas"><div class="atlas-empty"><${Shore} /><h1>The map starts with one memory</h1>
       ${writable && html`<button type="button" class="btn" onClick=${() => compose()}><${Icon} name="plus" size=${17} /> Remember something</button>`}</div></main>`;
   }
   return html`<main class="atlas">
