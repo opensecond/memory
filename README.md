@@ -30,9 +30,10 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: no-preference)" srcset="docs/studio-dark.webp">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/studio-still-dark.webp">
+    <!-- "scheme:dark" without a space is on purpose. With the space, GitHub drops the rest of the condition for readers who fixed their theme. -->
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme:dark)" srcset="docs/readme/studio-still-dark.webp">
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/studio-still-light.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/studio-dark.webp">
     <img src="docs/studio-light.webp" width="870" alt="Memory Studio. A question box sits above a map where every Space is an island in its own color and every memory a point on it. Someone asks: same booking on two phones? The map flies to the two memories that answer.">
   </picture>
   <br>
@@ -123,9 +124,9 @@ OpenSecond Memory keeps one belief per subject and attribute, and weighs every n
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/belief-dark.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/belief-dark-phone.svg">
+    <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="docs/readme/belief-dark-phone.svg">
     <source media="(max-width: 600px)" srcset="docs/readme/belief-light-phone.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/belief-dark.svg">
     <img src="docs/readme/belief-light.svg" width="1000" alt="One question over a week. Monday you say billing runs on SQLite, and it is believed. Thursday you say Postgres 17, which replaces SQLite and moves it to the history. Friday the assistant guesses MySQL, and the guess is kept out because it cannot overrule you. Asked today, the only answer is Postgres 17.">
   </picture>
 </p>
@@ -176,9 +177,9 @@ We gave one model the same questions twice: once with the passages opensecond-me
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/results-dark.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/results-dark-phone.svg">
+    <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="docs/readme/results-dark-phone.svg">
     <source media="(max-width: 600px)" srcset="docs/readme/results-light-phone.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/results-dark.svg">
     <img src="docs/readme/results-light.svg" width="1000" alt="Answers judged right, opensecond-memory against BM25, on ten exams. A clear lead on LongMemEval-M, LongMemEval-S and LoCoMo. Ahead on few questions on BEAM-100K, PersonaMem-v2, AMA-Bench, HaluMem, EverMemBench and BABILong 16K. A tie on MemoryAgentBench. All numbers are in the table below.">
   </picture>
 </p>
@@ -218,9 +219,9 @@ It works with no model at all: words and links need none. Three small models mak
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/recall-dark.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/recall-dark-phone.svg">
+    <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="docs/readme/recall-dark-phone.svg">
     <source media="(max-width: 600px)" srcset="docs/readme/recall-light-phone.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/recall-dark.svg">
     <img src="docs/readme/recall-light.svg" width="1000" alt="How a question is answered. Words and meaning search the memory, and links lead on from what they found. The 4B model asks whether that is enough and may look once more. The reranker reads every hit again beside the question. Out comes what fits, with its source, or no matches.">
   </picture>
 </p>
@@ -363,9 +364,9 @@ Ten crates. The kernel decides what to believe and never touches a disk, a socke
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/architecture-dark.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/architecture-dark-phone.svg">
+    <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="docs/readme/architecture-dark-phone.svg">
     <source media="(max-width: 600px)" srcset="docs/readme/architecture-light-phone.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/architecture-dark.svg">
     <img src="docs/readme/architecture-light.svg" width="1000" alt="Ten crates as a plug board. On top the binary opensecond-memory with its CLI, MCP, Studio and hooks. Below it memory-kernel, which grounds, revises, links and forgets. Both rest on memory-sdk. Into its sockets go five plugins, lexical, vector, graph, rerank and model-4b, and two stores, sqlite and postgres. The rerank plugin is drawn pulled out.">
   </picture>
 </p>
