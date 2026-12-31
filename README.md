@@ -1,192 +1,481 @@
-# opensecond-memory
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.svg">
+    <img src="docs/readme/hero-light.svg" width="1000" alt="OpenSecond Memory. Memory that changes its mind.">
+  </picture>
+</p>
 
-[![CI](https://github.com/opensecond/memory/actions/workflows/ci.yml/badge.svg)](https://github.com/opensecond/memory/actions/workflows/ci.yml)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+<p align="center">
+  Long-term memory for AI agents. It revises what it believes when the facts change, keeps your word above its own guesses, and lets what nobody uses fade.<br>
+  <b>One Rust binary, one file on your disk, any MCP client.</b>
+</p>
 
-Standalone local-first AI agent memory and MCP server (stdio + Streamable HTTP) and CLI, built directly on top of [`opensecond/cognition`](https://github.com/opensecond/cognition) and local SQLite (WAL + FTS5).
+<p align="center">
+  <a href="#quickstart"><b>Quickstart</b></a> &nbsp;·&nbsp;
+  <a href="#results"><b>Results</b></a> &nbsp;·&nbsp;
+  <a href="#local-models"><b>4B local model</b></a> &nbsp;·&nbsp;
+  <a href="#memory-studio"><b>Studio</b></a> &nbsp;·&nbsp;
+  <a href="#ui-kit"><b>UI kit</b></a> &nbsp;·&nbsp;
+  <a href="#architecture"><b>Architecture</b></a>
+</p>
 
-Drop it into **T3 Code**, **Claude Code**, **Cursor**, **Antigravity**, **Zed**, or **Codex** in 30 seconds — no external database, cloud account, or full OpenSecond server required.
+<p align="center">
+  <a href="https://github.com/opensecond/memory/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/opensecond/memory/ci.yml?branch=main&style=flat-square&label=CI&labelColor=3a342c"></a>
+  <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-6b6257?style=flat-square&labelColor=3a342c"></a>
+  <a href="Cargo.toml"><img alt="Rust 1.85 or newer" src="https://img.shields.io/badge/rust-1.85%2B-6b6257?style=flat-square&labelColor=3a342c"></a>
+  <a href="#mcp-tools"><img alt="MCP over stdio and HTTP" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6b6257?style=flat-square&labelColor=3a342c"></a>
+  <a href="#ui-kit"><img alt="UI kit for React, Preact and web components" src="https://img.shields.io/badge/UI%20kit-React%20%2B%20web%20components-6b6257?style=flat-square&labelColor=3a342c"></a>
+  <a href="https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF"><img alt="opensecond-memory-4b-v1 on Hugging Face" src="https://img.shields.io/badge/%F0%9F%A4%97%20model-4B%20GGUF-6b6257?style=flat-square&labelColor=3a342c"></a>
+</p>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: no-preference)" srcset="docs/studio-dark.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/studio-still-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/studio-still-light.webp">
+    <img src="docs/studio-light.webp" width="870" alt="Memory Studio. A question box sits above a map where every Space is an island in its own color and every memory a point on it. Someone asks: same booking on two phones? The map flies to the two memories that answer.">
+  </picture>
+  <br>
+  <sub>Memory Studio, inside the same binary. The memories in it are made up.</sub>
+</p>
 
-## Install with Your AI Agent (Copy & Paste)
+## Quickstart
 
-Paste this prompt into **Claude Code**, **Cursor**, **T3 Code**, **Antigravity**, **Codex**, **OpenCode**, **Windsurf**, **Zed**, **Cline**, or any other MCP-capable AI coding agent:
-
-```text
-Install and configure the `opensecond-memory` MCP server for me in this AI client:
-
-1. Detect my OS and install the prebuilt `opensecond-memory` binary:
-   - macOS / Linux: run `curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh` (or `brew install opensecond/tap/opensecond-memory` if Homebrew is preferred).
-   - Windows (PowerShell): run `irm https://raw.githubusercontent.com/opensecond/memory/main/install.ps1 | iex`.
-2. Verify the binary is runnable with `opensecond-memory --version`. If `opensecond-memory` is not on `PATH` yet in this shell, locate the installed binary (`~/.local/bin/opensecond-memory` on macOS/Linux or `%LOCALAPPDATA%\opensecond-memory\bin\opensecond-memory.exe` on Windows) and use that absolute path for all remaining steps and the MCP config.
-3. Detect which AI client/harness you are running inside, back up its existing MCP config file if present (e.g., `<config>.bak`), and merge the `opensecond-memory` stdio MCP entry (`mcp --space personal`) without overwriting any existing MCP servers (creating the config file if it does not exist yet):
-   - For built-in clients (`claude`, `cursor`, `t3code`, `agy`, `zed`, `codex`), run `opensecond-memory setup <client> --space personal` (add `--binary "<abs-path>"` if not on `PATH`) to get the exact entry format and target config path, then merge only the `opensecond-memory` server into that config.
-   - For any other MCP client (such as OpenCode, Windsurf, or Cline), add a standard stdio MCP server entry running `opensecond-memory` (or its absolute path) with args `["mcp", "--space", "personal"]` in that client's JSON or TOML config format.
-4. Verify the local store and MCP server work cleanly: run `opensecond-memory stats --space personal` (using the resolved binary path) and confirm `opensecond-memory mcp --space personal` responds cleanly to a JSON-RPC `initialize` request over stdio.
-5. Report back: the installed version and binary path, which config file you updated, the backup file you created (if any), and whether I need to restart or reload the client to pick up the new MCP tools.
-```
-
----
-
-## OpenSecond Memory Studio
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/studio-dark.webp">
-  <img src="docs/studio-light.webp" alt="The Studio's home page: a box to ask a question above a map. Every Space is an island in its own colour, every memory a point on it, and linked memories are joined by lines.">
-</picture>
-
-A page for the person whose memory it is, served by the same binary. It needs no Node, CDN, or account, and works on a phone too. The picture shows example data.
-
-```bash
-opensecond-memory --pipeline sota --read-spaces '*' ui
-```
-
-- **Ask** in your own words. Every answer shows the passage that fits and why it came up: words, meaning, or links.
-- **Look around the map.** Solid lines are saved links, faint ones join memories that are close in meaning. Drag one memory onto another to link them, and watch a memory's moon wane when nobody uses it.
-- **Answer a question now and then:** two apps said different things, a rule is on trial, or a memory is fading.
-- **Write, edit, pin, or forget.** New wording keeps the old versions, and forgetting comes with an undo.
-- **Settings** hold the rest: one snippet to connect each app, the pipeline's stages (`Off`, `Shadow`, `Active`), and the history of every change.
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    Clients["Clients<br/>T3 Code, Claude Code, Cursor,<br/>Antigravity, Zed, Codex"]
-    MCP["Dual MCP Transports<br/>stdio (mcp) · HTTP (serve /mcp, /health)"]
-    Policy["AccessPolicy<br/>opensecond-scope<br/>Space allowlist & readonly"]
-    Ground["opensecond-ground<br/>entity & predicate grounding"]
-    Rev["opensecond-revision<br/>AGM belief revision & conflicts"]
-    Mnem["opensecond-mnemonic<br/>ConceptGraph & FSRS-5 DSR"]
-    DB[("SQLite WAL + FTS5<br/>~/.opensecond-memory/memory.db")]
-    Embed["Optional Local Embeddings<br/>--embed-url (OpenAI / Ollama)"]
-
-    Clients --> MCP --> Policy
-    Policy --> Ground
-    Policy --> Rev
-    Policy --> Mnem
-    Ground --> DB
-    Rev --> DB
-    Mnem --> DB
-    Embed -. optional fusion .-> DB
-```
-
-```text
-Clients (T3 Code / Claude Code / Cursor / Antigravity / Zed / Codex)
-        │
-        ▼  JSON-RPC 2.0 (stdio `mcp` or Streamable HTTP `serve /mcp`)
-AccessPolicy (opensecond-scope: strict Space isolation + --readonly gate)
-        │
-        ├── opensecond-ground   (entity/predicate grounding & provenance)
-        ├── opensecond-revision (AGM belief revision, entrenchment, conflicts)
-        ├── opensecond-mnemonic (ConceptGraph spreading activation & FSRS-5)
-        └── Lessons / Corrections (trial -> standing -> dropped rules)
-        │
-        ▼
-Local SQLite (WAL + FTS5 BM25)  <--- optional --->  Local HTTP Embedder
-~/.opensecond-memory/memory.db                      (--embed-url)
-```
-
-All core grounding, belief-revision, concept-graph, FSRS-5, and Scope-isolation algorithms come directly from [`opensecond/cognition`](https://github.com/opensecond/cognition) — zero duplicated math.
-
-### Multi-Crate Microkernel Workspace (`MemoryPlugin`)
-
-The Rust codebase is structured as a strict microkernel workspace with compile-time boundary guards (`tests/workspace_boundaries.rs` and `tests/plugin_deletion.rs`):
-
-| Crate | Path | Responsibility |
-| --- | --- | --- |
-| `opensecond-memory-sdk` | `crates/memory-sdk/` | Zero-I/O canonical types, `MemoryStore`, `MemoryPlugin`, `RollupProvider`, and pipeline stage traits |
-| `opensecond-memory-kernel` | `crates/memory-kernel/` | Pure zero-I/O `MemoryPipeline` orchestrator, `MemoryPluginRegistry`, `ModuleMode` (`Off` / `Shadow` / `Active`), and `on_forget` tombstone broadcasting |
-| `opensecond-memory-sqlite` | `stores/sqlite/` | Local SQLite WAL + FTS5 storage backend |
-| `opensecond-memory-postgres` | `stores/postgres/` | Multi-tenant PostgreSQL + `pgvector` storage adapter contract |
-| `opensecond-memory-plugin-lexical` | `plugins/lexical/` | BM25 FTS5 lexical retriever plugin |
-| `opensecond-memory-plugin-vector` | `plugins/vector/` | Dense cosine embedding retriever plugin |
-| `opensecond-memory-plugin-graph` | `plugins/graph/` | Space-isolated concept graph & 2-hop bridge-entity plugin |
-| `opensecond-memory-plugin-rerank` | `plugins/rerank/` | Stage-2 cross-encoder reranker & calibrated abstention plugin |
-| `opensecond-memory-plugin-model-4b` | `plugins/model-4b/` | Local 4B cognitive model extraction, verification & consolidation plugin |
-| `opensecond-memory` | `.` (root) | Backward-compatible facade, CLI, stdio/HTTP MCP server, and embedded Studio UI |
-
-### Embeddable UI Component SDK (`@opensecond/memory-client` & `@opensecond/memory-ui`)
-
-Embed either the complete `<MemoryStudio />` or individual composable widgets (`<MemoryAsk />`, `<MemoryMap />`, `<MemoryReader />`, `<MemoryList />`, `<MemoryComposer />`, `<MemoryEnginePanel />`) inside any **React 18/19**, **Preact**, **Vue**, **Svelte**, or plain **HTML** application with zero global CSS leakage (`@layer opensecond-memory` + `.osm-root` + `--osm-*` brand tokens) and pluggable `MemoryTransport`:
-
-```tsx
-import '@opensecond/memory-ui/styles.css';
-import { MemoryAsk, MemoryMap, MemoryProvider, MemoryStudio } from '@opensecond/memory-ui/react';
-```
-
-See [`docs/EMBEDDING_UI.md`](docs/EMBEDDING_UI.md) for the full integration guide and [`examples/react-host/`](examples/react-host/) for a working Vite + React 19 + Tailwind CSS v4 host app.
-
----
-
-## Why This vs Flat Markdown Memory?
-
-| Capability | Flat Markdown (`MEMORY.md`) | `opensecond-memory` |
-| --- | --- | --- |
-| Outdated facts & contradictions | Accumulates stale lines; LLM guesses | AGM belief revision auto-supersedes stale facts and tracks open conflicts |
-| Source provenance & authority | None or ad-hoc comments | Structured source/evidence + entrenchment (`owner > owner_confirmed > assistant > external`) |
-| Multi-project / client isolation | Single file leaks context | Strict Space isolation enforced at server boundary (`--space`) |
-| Associative recall | Substring / grep | Hybrid FTS5 BM25 + concept-graph spreading activation + optional local embeddings |
-| Memory decay & reinforcement | Never forgets or prioritizes | FSRS-5 DSR retrievability decay, automatic recall reinforcement, manual boost/review |
-| Corrections & standing rules | Mixed into prose | First-class lessons lifecycle (`trial` -> `standing` -> `dropped`) |
-| Read-only agent access | File permission hacks | Built-in `--readonly` enforcement across MCP tools, resources, and recall |
-| Client integration | Copy-paste prompts | Native stdio + Streamable HTTP MCP server & `setup <client>` generators |
-
----
-
-## 30-Second Quickstart
-
-### 1. Install (No Rust/Cargo Needed)
-
-**macOS / Linux (one-line installer):**
+On macOS or Linux, with Claude Code:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh
+claude mcp add --scope user opensecond-memory -- opensecond-memory mcp --space personal
+opensecond-memory ui
 ```
 
-Optional overrides: `OPENSECOND_MEMORY_VERSION=0.1.0` and `OPENSECOND_MEMORY_INSTALL_DIR=/usr/local/bin`.
+That installs it, connects it to Claude Code in every project, and opens the Studio. If the installer mentions your `PATH`, do what it says before the second line. Other apps take [one command too](#connect-your-app), and [five rules in your `CLAUDE.md`](#teach-your-agent-when-to-use-it) turn it into a habit.
 
-**Windows (PowerShell):**
+**Or let your agent do it.** Paste this into Claude Code, Cursor, Codex, T3 Code, Zed, Antigravity, or any other agent that speaks MCP:
+
+```text
+Install opensecond-memory and connect it to the app you are running in.
+
+1. Install the binary, then check it with `opensecond-memory --version`.
+   macOS and Linux:
+   curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh
+   Windows (PowerShell):
+   irm https://raw.githubusercontent.com/opensecond/memory/main/install.ps1 | iex
+   Not on PATH? Use the full path from here on: ~/.local/bin/opensecond-memory, or
+   %LOCALAPPDATA%\opensecond-memory\bin\opensecond-memory.exe on Windows.
+
+2. Get the config entry: opensecond-memory setup <client> --space personal
+   <client> is claude, cursor, codex, t3code, zed or agy (Antigravity). This only prints
+   the entry and the file it belongs in. Add --binary <full path> if you need it.
+   In any other app, add a stdio MCP server: opensecond-memory mcp --space personal
+
+3. Back up that config file, then merge in this one server. Leave everything else alone.
+
+4. Prove that it works: start the server, send `initialize`, store a test fact with
+   memory_remember, find it with memory_recall, then remove it with memory_forget.
+
+5. Tell me the version, the file you changed, where the backup is, and whether I need to
+   restart you. Then ask if I also want search by meaning, which runs on my own machine:
+   https://github.com/opensecond/memory#local-models
+```
+
+<details>
+<summary><b>Windows, Homebrew, Cargo, updates</b></summary>
+
+<br>
 
 ```powershell
 irm https://raw.githubusercontent.com/opensecond/memory/main/install.ps1 | iex
 ```
 
-**Homebrew (macOS & Linux):**
-
 ```bash
 brew install opensecond/tap/opensecond-memory
 ```
 
-**Zero-install with `npx` (Node >= 18):**
-
 ```bash
-npx -y @opensecond/memory mcp --space personal
+cargo install --git https://github.com/opensecond/memory
 ```
 
-Generate a zero-install client snippet with `opensecond-memory setup t3code --npx --space personal`.
-
-### 2. Generate Your Client Config
-
-Run `opensecond-memory setup <client>` (supports `--npx`, `--space`, `--readonly`, `--db`, `--embed-url`, `--http`):
+The installer also keeps itself current:
 
 ```bash
-opensecond-memory setup t3code --space personal
-opensecond-memory setup t3code --npx --space personal
-opensecond-memory setup claude --space personal
+installer=https://raw.githubusercontent.com/opensecond/memory/main/install.sh
+curl -fsSL $installer | sh -s -- --check-update   # is there a newer one?
+curl -fsSL $installer | sh -s -- --update         # fetch it
+```
+
+```powershell
+$installer = 'https://raw.githubusercontent.com/opensecond/memory/main/install.ps1'
+$install = [scriptblock]::Create((irm $installer))
+& $install -CheckUpdate
+& $install -Update
+```
+
+`--version 0.1.0` and `--install-dir /usr/local/bin` pin a release and choose a folder.
+
+</details>
+
+## Why not a Markdown file, or a vector store?
+
+Left alone, both only ever add. On Monday you say billing runs on SQLite, on Thursday it moves to Postgres, and now they hold both. The next session gets whichever line it happens to match. And a guess the assistant wrote down last week looks just like something you said.
+
+OpenSecond Memory keeps one belief per subject and attribute, and weighs every new claim against it:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/belief-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/belief-dark-phone.svg">
+    <source media="(max-width: 600px)" srcset="docs/readme/belief-light-phone.svg">
+    <img src="docs/readme/belief-light.svg" width="1000" alt="One question over a week. Monday you say billing runs on SQLite, and it is believed. Thursday you say Postgres 17, which replaces SQLite and moves it to the history. Friday the assistant guesses MySQL, and the guess is kept out because it cannot overrule you. Asked today, the only answer is Postgres 17.">
+  </picture>
+</p>
+
+<details>
+<summary><b>Run that week yourself</b></summary>
+
+<br>
+
+```bash
+export OPENSECOND_MEMORY_DB=$(mktemp -d)/try.db   # a memory to throw away
+
+opensecond-memory remember "Billing runs on SQLite" \
+  --subject billing --attribute database
+# [expanded]
+opensecond-memory remember "Billing runs on Postgres 17" \
+  --subject billing --attribute database
+# [superseded]
+opensecond-memory remember "Billing runs on MySQL" \
+  --subject billing --attribute database --authority assistant
+# [rejected_by_entrenchment]
+
+opensecond-memory recall "what database does billing use?"
+# Billing runs on Postgres 17
+opensecond-memory stats --history
+# every step above, and the reason for it
+
+unset OPENSECOND_MEMORY_DB                        # back to your own
+```
+
+</details>
+
+| When… | a Markdown file or a vector store | opensecond-memory |
+| --- | --- | --- |
+| a fact changes | keeps both versions, and either can come back | lets the new one take over and moves the old one to the history |
+| the assistant guesses | puts the guess next to your word | marks it as a guess, which can't replace what you said |
+| nothing fits the question | hands over the whole file, or the nearest chunks | can say that nothing does |
+| you work on two projects | mixes them, unless you keep them apart by hand | keeps a Space for each, checked on every call |
+| nobody uses a fact | gives it the same weight forever | lets it fade, then asks whether it still holds |
+| you correct the agent | adds one more line to the pile | puts the lesson on trial until you make it a rule |
+| you want to move on | copies easily as a file, less so from a vendor's cloud | is one SQLite file on your disk |
+
+Does it all fit on one screen? Then keep the Markdown file, it's hard to beat. When it no longer does, bring it along: `opensecond-memory import ./memory/ --space engineering` (add `--dry-run` to look first).
+
+## Results
+
+We gave one model the same questions twice: once with the passages opensecond-memory found, once with those from plain keyword search (BM25). Over ten public memory exams and 280 questions, it got **206 right with opensecond-memory and 161 with keyword search**.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/results-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/results-dark-phone.svg">
+    <source media="(max-width: 600px)" srcset="docs/readme/results-light-phone.svg">
+    <img src="docs/readme/results-light.svg" width="1000" alt="Answers judged right, opensecond-memory against BM25, on ten exams. A clear lead on LongMemEval-M, LongMemEval-S and LoCoMo. Ahead on few questions on BEAM-100K, PersonaMem-v2, AMA-Bench, HaluMem, EverMemBench and BABILong 16K. A tie on MemoryAgentBench. All numbers are in the table below.">
+  </picture>
+</p>
+
+We ran this ourselves, on December 30, 2026, with the embedding model and the reranker on and before the 4B model joined. We asked 20 to 40 questions from each exam. Three of the leads are unlikely to be luck (p < 0.02); read the others as hints. The [full report](https://opensecond.github.io/eval/) has every run and how it was graded.
+
+<details>
+<summary><b>The numbers, and how they were measured</b></summary>
+
+<br>
+
+| Exam | Questions | opensecond-memory | BM25 | Won / lost | p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LongMemEval-M (1.5M tokens per question) | 20 | **80.0%** | 45.0% | 7 / 0 | 0.016 |
+| LongMemEval-S | 40 | **87.5%** | 57.5% | 13 / 1 | 0.002 |
+| LoCoMo, categories 1 to 4 | 40 | **92.5%** | 70.0% | 9 / 0 | 0.004 |
+| BEAM-100K | 20 | **30.0%** | 10.0% | 5 / 1 | 0.22 |
+| PersonaMem-v2 | 40 | **72.5%** | 57.5% | 8 / 2 | 0.11 |
+| AMA-Bench | 20 | **65.0%** | 55.0% | 3 / 1 | 0.63 |
+| HaluMem, medium | 40 | **90.0%** | 82.5% | 3 / 0 | 0.25 |
+| EverMemBench | 20 | **50.0%** | 45.0% | 1 / 0 | 1 |
+| BABILong 16K | 20 | **80.0%** | 75.0% | 1 / 0 | 1 |
+| MemoryAgentBench | 20 | 40.0% | 40.0% | 0 / 0 | 1 |
+
+- *Won / lost* counts the questions that only one of the two got right. *p* is an exact two-sided sign test on those, not corrected for looking at ten exams.
+- Both sides used the same reader model, GPT-6.3 Astra. A separate thread of the same model graded the answers without knowing which side wrote them.
+- opensecond-memory passed the reader as much text as BM25 or less on every exam but one.
+- On PersonaMem-v2, a local 3B model also pulled out traits that people only hint at.
+- It was our tenth run on these exams, with improvements in between, so a fresh exam may be less kind.
+- The report also covers two exams of our own making, left out here. Measured at commit `b834ba2`.
+
+</details>
+
+## Local models
+
+It works with no model at all: words and links need none. Three small models make it sharper, and all three run on your machine.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/recall-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/recall-dark-phone.svg">
+    <source media="(max-width: 600px)" srcset="docs/readme/recall-light-phone.svg">
+    <img src="docs/readme/recall-light.svg" width="1000" alt="How a question is answered. Words and meaning search the memory, and links lead on from what they found. The 4B model asks whether that is enough and may look once more. The reranker reads every hit again beside the question. Out comes what fits, with its source, or no matches.">
+  </picture>
+</p>
+
+| Model | What it adds | Size |
+| --- | --- | ---: |
+| [embeddinggemma-300M](https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF) | Finds what was said in other words, or in another language | 318&nbsp;MiB |
+| [bge-reranker-v2-m3](https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF) | Reads every hit next to your question, sorts them again, and can conclude that nothing fits | 606&nbsp;MiB |
+| [**opensecond-memory-4b-v1**](https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF) | Our own fine-tune of Qwen3-4B, for English, Arabic, and code. Looks once more when the first hits miss something, and keeps living cards | 2.33&nbsp;GiB |
+
+With the first one on, "when does the boat sail in the evening?" finds *The night ferry leaves at 21:40*. So does the same question in Arabic. Without it, you get "No matches".
+
+The 4B model was trained for three jobs: `[OBSERVE]` turns a session into dated events, `[REFLECT]` folds them into living cards that leave contradictions visible, and `[RECALL_GATE]` decides in about 220 ms on an RTX 4070 whether a question needs one more hop. Its [model card](https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF) has the scores.
+
+**Get all three** (3.23 GiB, checked by SHA-256, saved in `~/.opensecond-memory/models`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh |
+  sh -s -- --models all
+```
+
+<details>
+<summary><b>Start them, and point the memory at them</b></summary>
+
+<br>
+
+You need `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp). Start one per model:
+
+```bash
+# 1. Meaning
+llama-server -m ~/.opensecond-memory/models/embeddinggemma-300M-Q8_0.gguf \
+  --embedding --pooling mean -c 8192 -b 2048 -ub 2048 --port 8795
+
+# 2. Reading again
+llama-server -m ~/.opensecond-memory/models/bge-reranker-v2-m3-Q8_0.gguf \
+  --alias bge-reranker-v2-m3 --reranking --pooling rank -c 8192 -b 4096 -ub 4096 --port 18996
+
+# 3. The 4B model, about 3.2 GiB of VRAM
+llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf \
+  --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on -ctk q8_0 -ctv q8_0 \
+  --jinja --port 18997
+```
+
+Together they take about 4.5 GiB of VRAM. They also run without a graphics card, only slower.
+
+Then run one memory server for all your apps:
+
+```bash
+opensecond-memory serve --read-spaces '*' --write-space personal \
+  --embed-url http://127.0.0.1:8795/v1/embeddings --embed-model embeddinggemma-300M \
+  --rerank-url http://127.0.0.1:18996 --rerank-model bge-reranker-v2-m3 \
+  --memory-model-url http://127.0.0.1:18997 --memory-model opensecond-memory-4b-v1
+```
+
+The Studio is now at `http://127.0.0.1:8742`, and your apps connect to `http://127.0.0.1:8742/mcp`:
+
+```bash
+claude mcp add --scope user --transport http opensecond-memory http://127.0.0.1:8742/mcp
+opensecond-memory setup cursor --http http://127.0.0.1:8742/mcp
+```
+
+- **Start with the embedding model.** A memory gets its vector when it's saved. One saved earlier is found by its words and links, but not by its meaning until it's saved again.
+- On Windows, download with `& $install -Models all`, where `$install` is the script block from [Quickstart](#quickstart).
+- `--models embeddings`, `reranker` or `memory-4b` fetches just one, and `--update --models all` brings everything up to date.
+- Any server with the same OpenAI-style endpoints works in their place, and Ollama does for embeddings.
+
+</details>
+
+The Studio shows how many of the three are up (`3/3 models`), and for each one that isn't, how to fetch and start it. Scripts get the same report from `GET /api/models/health`.
+
+## Memory Studio
+
+A page for the person whose memory it is. The binary serves it with no Node, no CDN, and no account, and the layout fits a phone.
+
+```bash
+opensecond-memory --pipeline sota --read-spaces '*' ui   # every Space, every stage
+```
+
+- **Ask** in your own words. Each answer shows the passage that fits and why it came up: words, meaning, or links.
+- **Look around.** Every Space is an island, every memory a point on it. Drag one onto another to link them.
+- **Settle things.** Two claims can't both be true, a rule is on trial, a memory is fading: it asks, you pick.
+- **Write, edit, pin, forget.** Old versions stay in the history, and forgetting comes with an undo.
+- **See inside.** Which models are up, what each stage of the search does, and every change so far.
+
+## UI kit
+
+Everything in the Studio is also a component. Drop the whole page into your app or just one widget, and give it your own fonts and colors.
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/readme/widgets-phone.webp">
+    <img src="docs/readme/widgets.webp" width="1000" alt="Three widgets in three made-up apps. A notebook with the memory map, a blue help desk that answers what does it cost, and a green console that asks which of two claims about a boat show is true.">
+  </picture>
+</p>
+
+```jsx
+import '@opensecond/memory-ui/fonts.css';
+import '@opensecond/memory-ui/styles.css';
+import { MemoryAsk, MemoryMap, MemoryProvider } from '@opensecond/memory-ui/react';
+
+export const Notebook = () => (
+  <MemoryProvider baseUrl="http://127.0.0.1:8742" theme="auto">
+    <MemoryAsk placeholder="Ask your workspace memory" />
+    <MemoryMap height={420} onSelect={(memory) => console.log(memory.id)} />
+  </MemoryProvider>
+);
+```
+
+- **Sixteen widgets**, from `<MemoryStudio />`, the whole page, to `<MemoryAsk />`, `<MemoryMap />`, `<MemoryReader />`, `<MemoryAttention />` and `<MemoryModelsPanel />`.
+- **For React 18 and 19, Preact, or plain HTML.** Every other framework can use the web components, such as `<opensecond-memory-map>`.
+- **It keeps to itself.** The styles live in `@layer opensecond-memory` under `.osm-root`, and you theme them with `--osm-*` variables.
+- **Bring your own transport.** `@opensecond/memory-client` talks to the server, or to whatever you put in its place.
+
+The [guide](docs/EMBEDDING_UI.md) covers all of it, and [`examples/react-host`](examples/react-host/) is a working React and Tailwind app.
+
+<details>
+<summary><b>Install it from a checkout</b></summary>
+
+<br>
+
+The packages aren't on npm yet. Until they are, pack them yourself:
+
+```bash
+git clone https://github.com/opensecond/memory && cd memory
+pnpm install
+mkdir -p ~/osm-packages
+pnpm -r --filter './packages/*' pack --pack-destination ~/osm-packages
+
+cd ~/your-app
+npm install ~/osm-packages/*.tgz
+```
+
+If your app runs on another origin, let it in: `opensecond-memory serve --allow-origin http://localhost:5173`.
+
+</details>
+
+## Architecture
+
+Ten crates. The kernel decides what to believe and never touches a disk, a socket, or a model. That's the job of plugins and stores, and they may import `memory-sdk` and nothing else from the workspace.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark) and (min-width: 601px)" srcset="docs/readme/architecture-dark.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/architecture-dark-phone.svg">
+    <source media="(max-width: 600px)" srcset="docs/readme/architecture-light-phone.svg">
+    <img src="docs/readme/architecture-light.svg" width="1000" alt="Ten crates as a plug board. On top the binary opensecond-memory with its CLI, MCP, Studio and hooks. Below it memory-kernel, which grounds, revises, links and forgets. Both rest on memory-sdk. Into its sockets go five plugins, lexical, vector, graph, rerank and model-4b, and two stores, sqlite and postgres. The rerank plugin is drawn pulled out.">
+  </picture>
+</p>
+
+Two tests hold that line in CI. [`workspace_boundaries.rs`](tests/workspace_boundaries.rs) reads every manifest, and [`plugin_deletion.rs`](tests/plugin_deletion.rs) runs the kernel end to end with no plugins at all. In shadow, a stage runs and gets measured without changing an answer.
+
+The rules themselves are small crates of their own, from [opensecond/cognition](https://github.com/opensecond/cognition):
+
+| The&nbsp;kernel | How | Crate |
+| --- | --- | --- |
+| **Grounds** | Ties every claim to one subject and one attribute, with its source and evidence | [`ground`](https://github.com/opensecond/cognition/tree/main/crates/opensecond-ground) |
+| **Revises** | AGM belief revision. `owner` outranks `owner_confirmed`, then `assistant`, then `external`; at equal rank, the newer claim wins. If time can't settle it, both stay open as a conflict until you pick one | [`revision`](https://github.com/opensecond/cognition/tree/main/crates/opensecond-revision) |
+| **Links** | A concept graph for each Space. Recall follows `requires`, `solves`, `part_of`, `extends` and `contrasts_with`, up to three hops | [`mnemonic`](https://github.com/opensecond/cognition/tree/main/crates/opensecond-mnemonic) |
+| **Forgets** | FSRS-5, the spaced repetition Anki made popular. Being recalled makes a memory stronger, and the unused ones sink | [`mnemonic`](https://github.com/opensecond/cognition/tree/main/crates/opensecond-mnemonic) |
+| **Keeps&nbsp;apart** | `--space` and `--readonly` are checked by the server on every call, whatever the client asks for | [`scope`](https://github.com/opensecond/cognition/tree/main/crates/opensecond-scope) |
+
+<details>
+<summary><b>The ten crates</b></summary>
+
+<br>
+
+| Crate | Job |
+| --- | --- |
+| [`opensecond-memory`](src) | The binary and the library: CLI, MCP over stdio and HTTP, hooks, Studio |
+| [`opensecond-memory-kernel`](crates/memory-kernel) | Beliefs, and the order of a recall. No I/O |
+| [`opensecond-memory-sdk`](crates/memory-sdk) | The shared types, `MemoryStore`, `MemoryPlugin`, and the stage traits. No I/O |
+| [`opensecond-memory-sqlite`](stores/sqlite) | One SQLite file, with WAL and FTS5 |
+| [`opensecond-memory-postgres`](stores/postgres) | PostgreSQL and `pgvector` for many tenants, when you use the library in your own server |
+| [`opensecond-memory-plugin-lexical`](plugins/lexical) | BM25 and full-text search |
+| [`opensecond-memory-plugin-vector`](plugins/vector) | Embeddings and cosine similarity |
+| [`opensecond-memory-plugin-graph`](plugins/graph) | Links, and the entities that bridge two facts |
+| [`opensecond-memory-plugin-rerank`](plugins/rerank) | Fusion, the cross-encoder, and the gate that can say "nothing fits" |
+| [`opensecond-memory-plugin-model-4b`](plugins/model-4b) | The 4B model: observing, reflecting, one more look |
+
+</details>
+
+<details>
+<summary><b>Write a plugin</b></summary>
+
+<br>
+
+Implement the stages you need, then register them. Forgetting is part of the contract: a plugin that keeps a copy hears about every memory that goes.
+
+```rust
+use std::sync::Arc;
+
+use opensecond_memory_sdk::context::{ForgetEvent, IngestEvent};
+use opensecond_memory_sdk::error::MemoryError;
+use opensecond_memory_sdk::traits::{IngestStage, MemoryPlugin, PipelineBuilder};
+
+/// Keeps an index of your own in step with the memory.
+#[derive(Debug)]
+struct Mirror;
+
+impl IngestStage for Mirror {
+    fn id(&self) -> &str { "mirror" }
+    fn description(&self) -> &str { "Copies every memory to our own index" }
+
+    fn on_remember(&self, event: &IngestEvent<'_>) -> Result<(), MemoryError> {
+        println!("put {}", event.fact.value);
+        Ok(())
+    }
+    fn on_forget(&self, event: &ForgetEvent<'_>) -> Result<(), MemoryError> {
+        println!("delete {}", event.fact_id);
+        Ok(())
+    }
+}
+
+impl MemoryPlugin for Mirror {
+    fn id(&self) -> &'static str { "mirror" }
+    fn description(&self) -> &'static str { "Copies every memory to our own index" }
+    fn register(&self, pipeline: &mut PipelineBuilder) {
+        pipeline.add_ingest_stage(Arc::new(Mirror));
+    }
+}
+```
+
+```rust
+let pipeline = MemoryPipeline::default_standard().with_plugin(&Mirror);
+let memory = MemoryEngine::open("memory.db", AccessPolicy::unrestricted(false), None)?
+    .with_pipeline(pipeline);
+```
+
+</details>
+
+## Connect your app
+
+Claude Code only needs the `claude mcp add` line from the [Quickstart](#quickstart). For the others, `setup` prints the entry to paste. It never touches a file itself.
+
+```bash
 opensecond-memory setup cursor --space personal
-opensecond-memory setup agy --space personal
-opensecond-memory setup zed --space personal
-opensecond-memory setup codex --space personal
 ```
 
----
+| App | Name | The entry goes in |
+| --- | --- | --- |
+| Cursor | `cursor` | `~/.cursor/mcp.json` |
+| Codex | `codex` | `~/.codex/config.toml` |
+| T3 Code | `t3code` | `~/.t3/userdata/settings.json` |
+| Zed | `zed` | `~/.config/zed/settings.json` |
+| Antigravity | `agy` | `~/.gemini/antigravity/mcp_config.json` |
+| Claude Code | `claude` | `~/.claude.json`, or `.mcp.json` in a project |
 
-## Client Setup Snippets
+In any other MCP client, add `opensecond-memory mcp --space personal` as a stdio server. All of them can share one memory at the same time.
 
-### T3 Code (`~/.t3/userdata/settings.json`)
+<details>
+<summary><b>The entries, ready to copy</b></summary>
+
+<br>
+
+**Cursor, T3 Code, Antigravity**
 
 ```json
 {
@@ -199,7 +488,7 @@ opensecond-memory setup codex --space personal
 }
 ```
 
-### Claude Code (`.mcp.json` or `~/.claude.json`)
+**Claude Code** (`.mcp.json` in a project, or `~/.claude.json`)
 
 ```json
 {
@@ -213,39 +502,15 @@ opensecond-memory setup codex --space personal
 }
 ```
 
-Or via CLI:
+**Codex**
 
-```bash
-claude mcp add opensecond-memory -- opensecond-memory mcp --space personal
+```toml
+[mcp_servers.opensecond_memory]
+command = "opensecond-memory"
+args = ["mcp", "--space", "personal"]
 ```
 
-### Cursor (`.cursor/mcp.json` or `~/.cursor/mcp.json`)
-
-```json
-{
-  "mcpServers": {
-    "opensecond-memory": {
-      "command": "opensecond-memory",
-      "args": ["mcp", "--space", "personal"]
-    }
-  }
-}
-```
-
-### Antigravity (`~/.gemini/antigravity/mcp_config.json`)
-
-```json
-{
-  "mcpServers": {
-    "opensecond-memory": {
-      "command": "opensecond-memory",
-      "args": ["mcp", "--space", "personal"]
-    }
-  }
-}
-```
-
-### Zed (`~/.config/zed/settings.json`)
+**Zed**
 
 ```json
 {
@@ -260,150 +525,189 @@ claude mcp add opensecond-memory -- opensecond-memory mcp --space personal
 }
 ```
 
-### Codex (`~/.codex/config.toml`)
+</details>
 
-```toml
-[mcp_servers.opensecond_memory]
-command = "opensecond-memory"
-args = ["mcp", "--space", "personal"]
+### Teach your agent when to use it
+
+Tools alone don't make a habit. Put this in your `CLAUDE.md` or `AGENTS.md`:
+
+```md
+## Memory
+
+- Before you guess about a person, a project, or a past decision, call `memory_recall`.
+- When I decide, prefer, or correct something, call `memory_remember` with a `subject` and an
+  `attribute`, so that a later change replaces it instead of piling up.
+- Mark what you worked out yourself with `authority: "assistant"`. Unmarked, it counts as
+  my word.
+- When I correct how you work, log it with `memory_lesson`.
+- Never store passwords, keys, or tokens.
 ```
 
-### Streamable HTTP Server Mode
+<details>
+<summary><b>Claude Code hooks: recall without being asked</b></summary>
 
-Run a shared local daemon with optional Bearer token authentication:
+<br>
 
 ```bash
-opensecond-memory serve \
-  --listen 127.0.0.1:8742 \
-  --token "$OPENSECOND_MEMORY_TOKEN" \
-  --space personal
+opensecond-memory setup claude --space personal --hooks
 ```
 
-Endpoints:
-- `GET /` — [OpenSecond Memory Studio](#opensecond-memory-studio), embedded in the binary. Its JSON API under `/api/*` follows the same `--token`, `--space`, and `--readonly` rules as `/mcp`.
-- `POST /mcp` — JSON-RPC 2.0 Streamable HTTP endpoint (supports single messages & batch arrays; emits `Mcp-Session-Id`).
-- `GET /health` — Unauthenticated liveness & policy snapshot (`status`, `service`, `version`, `readonly`, `allowed_spaces`).
-- `DELETE /mcp` — Ends a client session (`204 No Content`).
+This prints two parts. The `hooks` go in `~/.claude/settings.json`, the server in `~/.claude.json`. From then on, every session starts with a short profile of what matters, and every prompt brings along the memories that fit it.
 
-Generate an HTTP client snippet with:
+</details>
+
+## Reference
+
+<details>
+<summary><b>Spaces: who sees what</b></summary>
+
+<br>
+
+A Space is a room of its own, such as `personal`, `work` or `proj:harbor`. `--space` is the lock on the door: the server refuses every other room, whatever the client asks for.
 
 ```bash
-opensecond-memory setup t3code --http http://127.0.0.1:8742/mcp
+# This agent sees work and one project, and nothing else
+opensecond-memory mcp --space work --space proj:harbor
+
+# This one may look around in work, but never change anything
+opensecond-memory mcp --space work --readonly
+
+# No lock: it searches everywhere, and writes here unless it names another Space
+opensecond-memory mcp --read-spaces '*' --write-space proj:harbor
 ```
 
----
+</details>
 
-## MCP Tools & Resources
+<details>
+<summary><b>One server for everything, over HTTP</b></summary>
 
-### Tools (9)
-
-| Tool | Description | Mutates? |
-| --- | --- | --- |
-| `memory_profile` | Synthesize a token-budgeted Markdown profile (active facts, lessons, conflicts, decaying memories). | No |
-| `memory_remember` | Store a fact with grounding, AGM belief revision, auto-supersession, optional graph links, and FSRS-5 initialization. | Yes |
-| `memory_recall` | Hybrid cognitive retrieval (FTS5 BM25 + Okapi BM25 + 2-hop bridge-entity & concept-graph spreading + optional embeddings + optional Stage-2 cross-encoder reranking + calibrated abstention + FSRS-5). Supports cross-project multi-Space recall (`space: "*"` or `spaces: [...]`) with optional `active_space` soft boost. | Yes (when reinforcing) |
-| `memory_forget` | Retract a fact with an auditable tombstone entry in revision history and purge active index/graph/retention rows. | Yes |
-| `memory_graph` | Actions: `inspect`, `link`, `unlink`, `upsert` on Space-partitioned concepts and weighted edges (`requires`, `solves`, `contrasts_with`, `part_of`, `extends`). | `link`/`unlink`/`upsert` |
-| `memory_lesson` | Actions: `list`, `log`, `promote`, `drop` for trial and standing correction rules. | `log`/`promote`/`drop` |
-| `memory_spaces` | List Spaces permitted by the policy with fact, concept, lesson, conflict, due-review counts, and active pipeline capabilities. | No |
-| `memory_ingest` | Distill raw session text/notes into atomic facts & implicit traits (optional HTTP extractor or deterministic fallback), guarded by the semantic write-gate (`ADD \| NOOP \| UPDATE \| SUPERSEDE`). | Yes (unless `dry_run`) |
-| `memory_modules` | Inspect the active plug-and-play `MemoryPipeline` manifest (ingest stages, primary/expansion retrievers, fusion, reranker, abstention gate, `Off \| Shadow \| Active` modes). | No |
-
-### Resources (2 templates)
-
-- `memory://profile/{space}` — Token-budgeted Markdown profile for `{space}`
-- `memory://lessons/{space}` — Active standing and trial lessons for `{space}`
-
-Server boundary flags (`--space` allowlist and `--readonly`) are enforced unconditionally on every tool call and resource read — clients cannot escape their allowed Space(s) via tool arguments.
-
----
-
-## CLI Reference
+<br>
 
 ```bash
-opensecond-memory remember "uses Rust edition 2024" --title "Toolchain" --subject repo --attribute edition --pinned
+export OPENSECOND_MEMORY_TOKEN=$(openssl rand -hex 32)   # optional
+opensecond-memory serve --space personal                 # keep this one running
+
+opensecond-memory setup t3code --http http://127.0.0.1:8742/mcp   # in a second terminal
+```
+
+If you set a token, put it in the entry's `Authorization` header.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /` | Memory Studio. Its JSON API under `/api/*` follows the same `--token`, `--space` and `--readonly` rules |
+| `POST /mcp` | Streamable HTTP, single messages or batches. Returns an `Mcp-Session-Id` |
+| `DELETE /mcp` | Ends a session |
+| `GET /health` | Version and policy, without a token |
+| `GET /api/models/health` | Which local models are up, and how to start the others |
+
+</details>
+
+<a name="mcp-tools"></a>
+<details>
+<summary><b>MCP tools and resources</b></summary>
+
+<br>
+
+| Tool | What it does | Writes |
+| --- | --- | :---: |
+| `memory_recall` | Finds memories by words, meaning, and links. `space: "*"` searches every Space it may read | strengthens what it finds |
+| `memory_remember` | Stores a claim and revises what is believed about that subject and attribute | ✓ |
+| `memory_profile` | A short Markdown page about a Space, within a token budget: facts, rules, open conflicts, fading memories | |
+| `memory_forget` | Takes a memory back, with a reason, and clears it from the index, vectors, links, and cards | ✓ |
+| `memory_lesson` | Rules learned from corrections: `list`, `log`, `promote`, `drop` | ✓ |
+| `memory_graph` | Concepts and links: `inspect`, `link`, `unlink`, `upsert` | ✓ |
+| `memory_ingest` | Distills a conversation or a note into single facts. `dry_run` shows them first | ✓ |
+| `memory_consolidate` | Folds a Space's facts into living cards | ✓ |
+| `memory_spaces` | The Spaces it may see, with counts | |
+| `memory_modules` | The stages of a recall, and which are off, in shadow, or active | |
+
+Two resources: `memory://profile/{space}` and `memory://lessons/{space}`.
+
+</details>
+
+<details>
+<summary><b>Command line</b></summary>
+
+<br>
+
+```bash
+# Remember and recall
+opensecond-memory remember "uses Rust 2024" --subject repo --attribute edition --pinned
 opensecond-memory recall "Rust edition" --limit 5
+opensecond-memory --read-spaces '*' recall "deployment gateway" --active-space proj:alpha
 opensecond-memory profile --max-tokens 1200
 opensecond-memory spaces
+
+# Links and lessons
 opensecond-memory graph inspect --hops 2
 opensecond-memory graph link <from-id> <to-id> --kind requires --weight 1.4
 opensecond-memory lessons log "Always run cargo fmt before committing"
 opensecond-memory lessons promote 1
-opensecond-memory lessons drop 1
+
+# Bring things in, and fold them together
+opensecond-memory import ./docs/memory/ --space engineering --dry-run
+opensecond-memory ingest "Decided to use Rust edition 2024 across all services."
+opensecond-memory consolidate --all-spaces --dry-run
+
+# Look inside
 opensecond-memory stats --history
 opensecond-memory stats --conflicts
 opensecond-memory stats --manifest
-opensecond-memory stats --review <item-id> --outcome boost
-opensecond-memory ingest "Decided to use Rust edition 2024 across all services."
-opensecond-memory import ./docs/memory/ --space engineering
-opensecond-memory --pipeline sota --read-spaces '*' recall "deployment gateway" --active-space proj:alpha
-opensecond-memory --pipeline sota --read-spaces '*' hook user-prompt --query "what port is the gateway on?" --format claude
-opensecond-memory setup claude --pipeline sota --read-spaces '*' --write-space personal --hooks
+opensecond-memory stats --review <item-id> --outcome good
 ```
 
----
+Every command takes `--help`.
 
-## Environment Variables
+</details>
 
-| Variable | Default | Purpose |
+<details>
+<summary><b>Environment variables</b></summary>
+
+<br>
+
+Each one has a flag of the same meaning, and the flag wins.
+
+| Variable | Default | What it sets |
 | --- | --- | --- |
-| `OPENSECOND_MEMORY_DB` | `~/.opensecond-memory/memory.db` | SQLite database file path |
-| `OPENSECOND_MEMORY_SPACES` | *(unrestricted)* | Comma-separated Space allowlist |
-| `OPENSECOND_MEMORY_READ_SPACES` | *(none)* | Comma-separated cross-project Spaces searched by default (`*` = all permitted Spaces) |
-| `OPENSECOND_MEMORY_WRITE_SPACE` | *(first Space / `personal`)* | Default Space for writes when omitted |
-| `OPENSECOND_MEMORY_READONLY` | `false` | Refuse mutations and skip recall reinforcement |
-| `OPENSECOND_MEMORY_PIPELINE` | `default` (`sota` with reranker) | Pipeline preset (`default` or `sota`) |
-| `OPENSECOND_MEMORY_LISTEN` | `127.0.0.1:8742` | Bind address for `serve` |
-| `OPENSECOND_MEMORY_TOKEN` | *(none)* | Bearer auth token required on `/mcp` |
-| `OPENSECOND_MEMORY_EMBED_URL` | *(none)* | Optional local HTTP embedding endpoint (OpenAI-compatible or Ollama) |
-| `OPENSECOND_MEMORY_EMBED_MODEL` | `nomic-embed-text` | Embedding model identifier |
-| `OPENSECOND_MEMORY_EMBED_API_KEY` | *(none)* | Optional Bearer key for the embedding endpoint |
-| `OPENSECOND_MEMORY_RERANK_URL` | *(none)* | Optional Stage-2 HTTP cross-encoder reranker endpoint (`/v1/rerank`) |
-| `OPENSECOND_MEMORY_RERANK_MODEL` | *(none)* | Optional reranker model identifier |
-| `OPENSECOND_MEMORY_RERANK_API_KEY` | *(none)* | Optional Bearer key for the reranker endpoint |
-| `OPENSECOND_MEMORY_EXTRACT_URL` | *(none)* | Optional write-time HTTP fact extractor endpoint (`/v1/chat/completions`) |
-| `OPENSECOND_MEMORY_EXTRACT_MODEL` | `qwen2.5-3b-instruct` | Fact extractor model identifier |
-| `OPENSECOND_MEMORY_EXTRACT_API_KEY` | *(none)* | Optional Bearer key for the fact extractor endpoint |
+| `OPENSECOND_MEMORY_DB` | `~/.opensecond-memory/memory.db` | The database file |
+| `OPENSECOND_MEMORY_SPACES` | all | Spaces it may use, separated by commas |
+| `OPENSECOND_MEMORY_READ_SPACES` | | Spaces searched by default. `*` means all it may use |
+| `OPENSECOND_MEMORY_WRITE_SPACE` | the first Space, or `personal` | Where new memories go when the call names no Space |
+| `OPENSECOND_MEMORY_READONLY` | `false` | Refuses every change |
+| `OPENSECOND_MEMORY_PIPELINE` | `default`, or `sota` with a reranker or the 4B model | How much of the pipeline runs |
+| `OPENSECOND_MEMORY_LISTEN` | `127.0.0.1:8742` | Address of `serve` and `ui` |
+| `OPENSECOND_MEMORY_TOKEN` | | Bearer token for `/mcp` and `/api/*` |
+| `OPENSECOND_MEMORY_ALLOW_ORIGINS` | | More browser origins to let in |
+| `OPENSECOND_MEMORY_ALLOW_HOSTS` | | More host names to answer to |
+| `OPENSECOND_MEMORY_EMBED_URL`, `_EMBED_MODEL`, `_EMBED_API_KEY` | model `nomic-embed-text` | The embedding server |
+| `OPENSECOND_MEMORY_RERANK_URL`, `_RERANK_MODEL`, `_RERANK_API_KEY` | | The reranker |
+| `OPENSECOND_MEMORY_MODEL_URL`, `_MODEL_NAME`, `_MODEL_API_KEY` | model `opensecond-memory-4b-v1` | The 4B model |
+| `OPENSECOND_MEMORY_EXTRACT_URL`, `_EXTRACT_MODEL`, `_EXTRACT_API_KEY` | model `qwen2.5-3b-instruct` | A model that distills facts for `ingest` |
 
-Works 100% offline with zero external services when `OPENSECOND_MEMORY_EMBED_URL` is unset.
+The installer reads `OPENSECOND_MEMORY_VERSION`, `OPENSECOND_MEMORY_INSTALL_DIR` and `OPENSECOND_MEMORY_MODELS_DIR`.
 
----
+</details>
 
-## Build from Source (Cargo Fallback)
+## Privacy and security
 
-If you prefer compiling from source instead of using a prebuilt binary:
-
-```bash
-cargo install --git https://github.com/opensecond/memory
-```
-
-Or from a local checkout:
-
-```bash
-git clone https://github.com/opensecond/memory
-cd memory
-cargo build --release --locked
-install -m 755 target/release/opensecond-memory ~/.local/bin/opensecond-memory
-```
-
----
+- **It doesn't phone home.** No telemetry, no account, and it only calls the model servers you name. What your agent recalls does become part of its prompt, so it goes wherever that agent's model runs. `--space` limits what the agent can see.
+- **The server is closed by default.** It listens on `127.0.0.1` only, checks `Host` and `Origin` on every request, and asks for a token once you set one.
+- **Forgetting is thorough, and on the record.** A forgotten memory leaves the index, vectors, links, and cards at once. Its text stays in the history of your own database file, so that you can see what went and why.
 
 ## Development
 
 ```bash
+cargo test --workspace --all-features --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features --locked -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-cargo test --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+pnpm install && pnpm --filter './packages/*' test
+node scripts/sync-standalone-ui.mjs   # after a change to the UI: puts it into the binary
 ```
 
----
+Found a wrong answer? [Open an issue](https://github.com/opensecond/memory/issues) with a few made-up facts that show it. Issues are public, so leave your own memories out.
 
 ## License
 
-Dual-licensed under either of:
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT License ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever suits you. The models keep their own: the [Gemma terms](https://ai.google.dev/gemma/terms) for embeddinggemma, Apache-2.0 for the other two.
