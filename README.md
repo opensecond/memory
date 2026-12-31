@@ -138,12 +138,14 @@ OpenSecond Memory keeps one belief per subject and attribute, and weighs every n
 ```bash
 export OPENSECOND_MEMORY_DB=$(mktemp -d)/try.db   # a memory to throw away
 
-opensecond-memory remember "Billing runs on SQLite" --subject billing --attribute database
+opensecond-memory remember "Billing runs on SQLite" \
+  --subject billing --attribute database
 # [expanded]
-opensecond-memory remember "Billing runs on Postgres 17" --subject billing --attribute database
+opensecond-memory remember "Billing runs on Postgres 17" \
+  --subject billing --attribute database
 # [superseded]
-opensecond-memory remember "Billing runs on MySQL" --subject billing --attribute database \
-  --authority assistant
+opensecond-memory remember "Billing runs on MySQL" \
+  --subject billing --attribute database --authority assistant
 # [rejected_by_entrenchment]
 
 opensecond-memory recall "what database does billing use?"
@@ -532,7 +534,8 @@ Tools alone don't make a habit. Put this in your `CLAUDE.md` or `AGENTS.md`:
 - Before you guess about a person, a project, or a past decision, call `memory_recall`.
 - When I decide, prefer, or correct something, call `memory_remember` with a `subject` and an
   `attribute`, so that a later change replaces it instead of piling up.
-- Mark what you worked out yourself with `authority: "assistant"`. Unmarked, it counts as my word.
+- Mark what you worked out yourself with `authority: "assistant"`. Unmarked, it counts as
+  my word.
 - When I correct how you work, log it with `memory_lesson`.
 - Never store passwords, keys, or tokens.
 ```
@@ -626,7 +629,7 @@ Two resources: `memory://profile/{space}` and `memory://lessons/{space}`.
 
 ```bash
 # Remember and recall
-opensecond-memory remember "uses Rust edition 2024" --subject repo --attribute edition --pinned
+opensecond-memory remember "uses Rust 2024" --subject repo --attribute edition --pinned
 opensecond-memory recall "Rust edition" --limit 5
 opensecond-memory --read-spaces '*' recall "deployment gateway" --active-space proj:alpha
 opensecond-memory profile --max-tokens 1200
