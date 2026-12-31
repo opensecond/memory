@@ -347,7 +347,7 @@ impl McpServer {
                 value: parsed.value,
                 title: parsed.title,
                 category: parsed.category,
-                authority: parsed.authority,
+                authority: Some(parsed.authority.unwrap_or(AuthorityTier::Assistant)),
                 source: parsed.source,
                 evidence: parsed.evidence,
                 tags: parsed.tags,
@@ -769,7 +769,7 @@ fn handle_tools_list() -> Value {
         }),
         json!({
             "name": "memory_remember",
-            "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic).",
+            "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic). Defaults to authority=\"assistant\" when omitted so agent observations cannot silently overwrite user-stated facts; pass authority=\"owner\" only for direct user statements, preferences, or explicit decisions.",
             "annotations": { "readOnlyHint": false },
             "inputSchema": {
                 "type": "object",
@@ -781,7 +781,12 @@ fn handle_tools_list() -> Value {
                     "value": { "type": "string" },
                     "title": { "type": "string" },
                     "category": { "type": "string" },
-                    "authority": { "type": "string", "enum": ["owner", "owner_confirmed", "assistant", "external"] },
+                    "authority": {
+                        "type": "string",
+                        "enum": ["owner", "owner_confirmed", "assistant", "external"],
+                        "default": "assistant",
+                        "description": "Epistemic authority tier. Defaults to \"assistant\" for agent observations/inferences. Use \"owner\" only when directly recording what the user explicitly stated or decided, \"owner_confirmed\" when the user confirmed an external/assistant claim, and \"external\" for third-party documents or webhooks."
+                    },
                     "source": { "type": "string" },
                     "evidence": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },

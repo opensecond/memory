@@ -282,7 +282,7 @@ claude mcp add --scope user --transport http opensecond-memory http://127.0.0.1:
 opensecond-memory setup cursor --http http://127.0.0.1:8742/mcp
 ```
 
-- **Start with the embedding model.** A memory gets its vector when it's saved. One saved earlier is found by its words and links, but not by its meaning until it's saved again.
+- **Start with the embedding model.** A memory gets its vector when it's saved. Each time `serve` or `ui` starts, it also gives up to 500 older ones theirs. For more, or if your app runs `mcp` directly, use `opensecond-memory backfill-embeddings` with the same two `--embed` flags.
 - On Windows, download with `& $install -Models all`, where `$install` is the script block from [Quickstart](#quickstart).
 - `--models embeddings`, `reranker` or `memory-4b` fetches just one, and `--update --models all` brings everything up to date.
 - Any server with the same OpenAI-style endpoints works in their place, and Ollama does for embeddings.
@@ -535,9 +535,9 @@ Tools alone don't make a habit. Put this in your `CLAUDE.md` or `AGENTS.md`:
 ## Memory
 
 - Before you guess about a person, a project, or a past decision, call `memory_recall`.
-- When I decide, prefer, or correct something, call `memory_remember` with a `subject` and an
-  `attribute`, so that a later change replaces it instead of piling up.
-- Mark what you worked out yourself with `authority: "assistant"`. Unmarked, it counts as
+- When I decide, prefer, or correct something, call `memory_remember` with a `subject`, an
+  `attribute`, and `authority: "owner"`. A later change then replaces it.
+- Mark what you worked out yourself with `authority: "assistant"`. A guess can't replace
   my word.
 - When I correct how you work, log it with `memory_lesson`.
 - Never store passwords, keys, or tokens.

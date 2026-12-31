@@ -606,3 +606,107 @@ async fn models_health_probes_ready_loading_and_unreachable_endpoints() {
     ready_task.abort();
     loading_task.abort();
 }
+
+#[tokio::test]
+async fn mcp_remember_defaults_to_assistant_and_cannot_overwrite_owner_fact() {
+    let studio = Studio::open().await;
+
+    // 1. User saves an authoritative owner fact on `(billing, deploy_day)` via UI.
+    let owner_receipt = studio
+        .post(
+            "facts",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "attribute": "deploy_day",
+                "value": "Tuesday",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let owner_id = id_of(&owner_receipt).to_owned();
+
+    // 2. An AI agent calls `memory_remember` over MCP omitting `authority`.
+    let mcp_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "attribute": "deploy_day",
+                "value": "Friday",
+            }),
+        )
+        .await;
+    let text = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let mcp_receipt: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(mcp_receipt["fact"]["authority"], "assistant");
+    assert_eq!(mcp_receipt["outcome"], "rejected_by_entrenchment");
+
+    // 3. The owner's fact remains active and untouched.
+    let live = studio.live().await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0]["id"], owner_id);
+    assert_eq!(live[0]["value"], "Tuesday");
+}
+
+#[tokio::test]
+async fn backfill_embeddings_embeds_facts_saved_before_embed_server_connected() {
+    use axum::Router;
+    use axum::routing::post;
+    use opensecond_memory::embed::EmbedConfig;
+    use opensecond_memory::types::RememberRequest;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("memory.db");
+    let policy =
+        AccessPolicy::from_extended_flags(&[], &["*".to_owned()], Some("home"), false).unwrap();
+
+    // 1. Save a fact with NO embedder configured.
+    {
+        let mut engine = MemoryEngine::open(&db_path, policy.clone(), None).unwrap();
+        let receipt = engine
+            .remember(RememberRequest {
+                space: Some("home".to_owned()),
+                subject: Some("billing".to_owned()),
+                attribute: Some("deploy".to_owned()),
+                value: "Deploys go out on Tuesday".to_owned(),
+                ..RememberRequest::default()
+            })
+            .await
+            .unwrap();
+        assert!(!receipt.embedded);
+    }
+
+    // 2. Start a mock OpenAI-compatible `/v1/embeddings` server.
+    let embed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let embed_addr = embed_listener.local_addr().unwrap();
+    let embed_app = Router::new().route(
+        "/v1/embeddings",
+        post(|| async { axum::Json(json!({ "data": [{ "embedding": [0.25, 0.5, 0.75] }] })) }),
+    );
+    let embed_task = tokio::spawn(async move {
+        let _ = axum::serve(embed_listener, embed_app).await;
+    });
+
+    // 3. Re-open with `--embed-url` and run `backfill_embeddings`.
+    let embed_cfg = EmbedConfig {
+        url: format!("http://{embed_addr}/v1/embeddings"),
+        model: "embeddinggemma-300M".to_owned(),
+        api_key: None,
+    };
+    let engine = MemoryEngine::open(&db_path, policy, Some(embed_cfg)).unwrap();
+    let (missing_before, count_before) = engine.list_facts_missing_embeddings(None, 50).unwrap();
+    assert_eq!(count_before, 1);
+    assert_eq!(missing_before.len(), 1);
+
+    let report = engine.backfill_embeddings(None, 50).await.unwrap();
+    assert_eq!(report.embedded, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.remaining, 0);
+
+    let (_, count_after) = engine.list_facts_missing_embeddings(None, 50).unwrap();
+    assert_eq!(count_after, 0);
+
+    embed_task.abort();
+}

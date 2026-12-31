@@ -5,6 +5,7 @@ import {
   ago,
   clip,
   entries,
+  fullDate,
   humanise,
   inlineText,
   oneLine,

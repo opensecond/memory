@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use opensecond_ground::{
-    AttributeRegistry, DEFAULT_EDC_THRESHOLD, EntityType, GroundStore as _, InMemoryGroundStore,
-    LexicalPredicateMatcher, Polarity, RawClaim, RawTemporalExpr, ScopeId as GroundScopeId,
-    TimeInterval, Timestamp as GroundTimestamp, anchor_temporal, canonicalize_predicate,
+    AttributeRegistry, AttributeSpec, DEFAULT_EDC_THRESHOLD, EntityType, GroundStore as _,
+    InMemoryGroundStore, Polarity, PredicateMatch, PredicateMatcher, RawClaim, RawTemporalExpr,
+    ScopeId as GroundScopeId, TimeInterval, Timestamp as GroundTimestamp, anchor_temporal,
+    canonicalize_predicate,
 };
 use opensecond_revision::{
     Claim, ClaimId, ClaimStatus, ConflictId, InMemoryRevisionStore, RevisionEngine,
@@ -268,7 +269,7 @@ impl SpaceCognition {
                 .with_authority(authority.as_str(), authority.confidence());
                 raw_claim.predicate_definition = Some(effective_attr.to_owned());
 
-                let matcher = LexicalPredicateMatcher::new();
+                let matcher = MemoryPredicateMatcher;
                 let edc = canonicalize_predicate(
                     &raw_claim,
                     EntityType::Unknown,
@@ -730,5 +731,292 @@ fn normalize_key(raw: &str) -> String {
         "user".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+/// High-precision predicate matcher for [`SpaceCognition`].
+///
+/// Aligns exact keys, registered engineering aliases (e.g. `"runs on"` -> `"cloud_provider"`),
+/// separator variants (`"timezone"` <-> `"time_zone"`), common abbreviations (`"db"` <->
+/// `"database"`), and British/American spelling variants (`"favourite_color"` <->
+/// `"favorite_color"`) without fuzzily merging distinct structured attributes that merely share
+/// a word (such as `"deploy"` vs `"deploy_rule"` or `"port"` vs `"port_range"`).
+struct MemoryPredicateMatcher;
+
+impl PredicateMatcher for MemoryPredicateMatcher {
+    fn match_predicate(
+        &self,
+        raw_predicate: &str,
+        _definition: &str,
+        _subject_type: &EntityType,
+        registry: &[AttributeSpec],
+    ) -> Option<PredicateMatch> {
+        let raw_norm = normalize_surface(raw_predicate);
+        if raw_norm.is_empty() {
+            return None;
+        }
+        let raw_collapsed = collapse_alnum(&raw_norm);
+        let raw_canon_tokens = canonical_tokens(&raw_norm);
+
+        let mut best: Option<PredicateMatch> = None;
+        let mut consider = |key: &str, score: f64| {
+            if best.as_ref().is_none_or(|cur| score > cur.semantic_score) {
+                best = Some(PredicateMatch {
+                    attribute_key: key.to_owned(),
+                    semantic_score: score,
+                });
+            }
+        };
+
+        for spec in registry {
+            let candidates =
+                std::iter::once(spec.key.as_str()).chain(spec.aliases.iter().map(String::as_str));
+            for cand in candidates {
+                let cand_norm = normalize_surface(cand);
+                if cand_norm.is_empty() {
+                    continue;
+                }
+                if raw_norm == cand_norm {
+                    consider(spec.key.as_str(), 0.98);
+                    break;
+                }
+                if !raw_collapsed.is_empty() && raw_collapsed == collapse_alnum(&cand_norm) {
+                    consider(spec.key.as_str(), 0.96);
+                    continue;
+                }
+                let cand_tokens = canonical_tokens(&cand_norm);
+                if !raw_canon_tokens.is_empty() && raw_canon_tokens == cand_tokens {
+                    consider(spec.key.as_str(), 0.94);
+                }
+            }
+        }
+        best
+    }
+}
+
+fn normalize_surface(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', '/'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn collapse_alnum(norm: &str) -> String {
+    norm.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn canonical_tokens(norm: &str) -> Vec<String> {
+    norm.split_whitespace().map(canonicalize_token).collect()
+}
+
+fn canonicalize_token(token: &str) -> String {
+    let abbrev = match token {
+        "db" => "database",
+        "tz" => "timezone",
+        "env" => "environment",
+        "lang" => "language",
+        "repo" => "repository",
+        "addr" => "address",
+        "org" => "organization",
+        "cfg" | "conf" => "config",
+        "ver" => "version",
+        "pref" => "preference",
+        "desc" => "description",
+        "auth" => "authentication",
+        "doc" | "docs" => "documentation",
+        other => other,
+    };
+    normalize_uk_us_spelling(abbrev)
+}
+
+fn normalize_uk_us_spelling(token: &str) -> String {
+    if let Some(mapped) = match token {
+        "colour" => Some("color"),
+        "colours" => Some("colors"),
+        "favourite" => Some("favorite"),
+        "favourites" => Some("favorites"),
+        "behaviour" => Some("behavior"),
+        "behaviours" => Some("behaviors"),
+        "honour" => Some("honor"),
+        "flavour" => Some("flavor"),
+        "humour" => Some("humor"),
+        "labour" => Some("labor"),
+        "neighbour" => Some("neighbor"),
+        "centre" => Some("center"),
+        "centres" => Some("centers"),
+        "metre" => Some("meter"),
+        "litre" => Some("liter"),
+        "licence" => Some("license"),
+        "defence" => Some("defense"),
+        "offence" => Some("offense"),
+        "catalogue" => Some("catalog"),
+        "dialogue" => Some("dialog"),
+        "grey" => Some("gray"),
+        "cancelled" => Some("canceled"),
+        "cancelling" => Some("canceling"),
+        "modelling" => Some("modeling"),
+        "travelling" => Some("traveling"),
+        "labelled" => Some("labeled"),
+        "labelling" => Some("labeling"),
+        _ => None,
+    } {
+        return mapped.to_owned();
+    }
+    if token.len() >= 7
+        && let Some(stem) = token.strip_suffix("isation")
+    {
+        return format!("{stem}ization");
+    }
+    if token.len() >= 8
+        && let Some(stem) = token.strip_suffix("isations")
+    {
+        return format!("{stem}izations");
+    }
+    if token.len() >= 6
+        && let Some(stem) = token.strip_suffix("ising")
+    {
+        return format!("{stem}izing");
+    }
+    if token.len() >= 6
+        && let Some(stem) = token.strip_suffix("ised")
+    {
+        return format!("{stem}ized");
+    }
+    if token.len() >= 6
+        && let Some(stem) = token.strip_suffix("ise")
+        && !matches!(
+            token,
+            "advise"
+                | "arise"
+                | "comprise"
+                | "compromise"
+                | "despise"
+                | "devise"
+                | "disguise"
+                | "enterprise"
+                | "exercise"
+                | "franchise"
+                | "improvise"
+                | "merchandise"
+                | "premise"
+                | "promise"
+                | "revise"
+                | "supervise"
+                | "surprise"
+                | "televise"
+        )
+    {
+        return format!("{stem}ize");
+    }
+    token.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_structured_attributes_never_collide() {
+        let pairs = [
+            ("deploy", "deploy_rule"),
+            ("database", "database_version"),
+            ("port", "port_range"),
+            ("email", "email_work"),
+            ("phone", "phone_work"),
+            ("price", "price_yearly"),
+            ("backup", "backup_time"),
+            ("style", "style_guide"),
+            ("deploy_stage", "deploy_state"),
+        ];
+        let now = 1_750_000_000_i64;
+        for (idx, (first_attr, second_attr)) in pairs.into_iter().enumerate() {
+            let mut cog = SpaceCognition::empty("personal");
+            let r1 = cog
+                .record_fact(
+                    &format!("f-{idx}-1"),
+                    "billing",
+                    first_attr,
+                    "first value",
+                    AuthorityTier::Owner,
+                    "test",
+                    None,
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap();
+            let r2 = cog
+                .record_fact(
+                    &format!("f-{idx}-2"),
+                    "billing",
+                    second_attr,
+                    "second value",
+                    AuthorityTier::Owner,
+                    "test",
+                    None,
+                    None,
+                    None,
+                    now + 5,
+                )
+                .unwrap();
+            assert_ne!(
+                r1.slot_key, r2.slot_key,
+                "attributes '{first_attr}' and '{second_attr}' must keep distinct slots"
+            );
+            assert!(
+                r2.superseded_fact_ids.is_empty(),
+                "'{second_attr}' must not supersede '{first_attr}'"
+            );
+        }
+    }
+
+    #[test]
+    fn genuine_aliases_abbreviations_and_spelling_variants_align() {
+        let pairs = [
+            ("favorite_color", "favourite_color"),
+            ("db", "database"),
+            ("timezone", "time_zone"),
+            ("runs on", "hosted on"),
+            ("organisation", "organization"),
+        ];
+        let now = 1_750_000_000_i64;
+        for (idx, (first_attr, second_attr)) in pairs.into_iter().enumerate() {
+            let mut cog = SpaceCognition::empty("personal");
+            let r1 = cog
+                .record_fact(
+                    &format!("a-{idx}-1"),
+                    "service",
+                    first_attr,
+                    "old value",
+                    AuthorityTier::Owner,
+                    "test",
+                    None,
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap();
+            let r2 = cog
+                .record_fact(
+                    &format!("a-{idx}-2"),
+                    "service",
+                    second_attr,
+                    "new value",
+                    AuthorityTier::Owner,
+                    "test",
+                    None,
+                    None,
+                    None,
+                    now + 5,
+                )
+                .unwrap();
+            assert_eq!(
+                r1.slot_key, r2.slot_key,
+                "expected '{first_attr}' and '{second_attr}' to align on the same slot"
+            );
+            assert_eq!(r2.outcome, "superseded");
+        }
     }
 }

@@ -49,10 +49,20 @@ pub struct SetupOptions {
     pub readonly: bool,
     /// Optional local HTTP embedding endpoint (`--embed-url`).
     pub embed_url: Option<String>,
+    /// Optional embedding model identifier (`--embed-model`, forwarded when `embed_url` is set).
+    pub embed_model: Option<String>,
     /// Optional local HTTP Stage-2 reranker endpoint (`--rerank-url`).
     pub rerank_url: Option<String>,
+    /// Optional reranker model identifier (`--rerank-model`, forwarded when `rerank_url` is set).
+    pub rerank_model: Option<String>,
     /// Optional local cognitive memory model endpoint (`--memory-model-url`).
     pub memory_model_url: Option<String>,
+    /// Optional cognitive memory model alias (`--memory-model`, forwarded when `memory_model_url` is set).
+    pub memory_model: Option<String>,
+    /// Optional write-time HTTP fact extractor endpoint (`--extract-url`).
+    pub extract_url: Option<String>,
+    /// Optional write-time fact extractor model (`--extract-model`, forwarded when `extract_url` is set).
+    pub extract_model: Option<String>,
     /// Optional pipeline preset (`default` or `sota`).
     pub pipeline: Option<String>,
     /// Optional Streamable HTTP server URL (generates HTTP transport snippet instead of stdio).
@@ -103,10 +113,22 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
     if let Some(url) = opts.embed_url.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--embed-url".to_owned());
         args.push(url.trim().to_owned());
+        if let Some(model) = opts.embed_model.as_deref().filter(|s| !s.trim().is_empty()) {
+            args.push("--embed-model".to_owned());
+            args.push(model.trim().to_owned());
+        }
     }
     if let Some(url) = opts.rerank_url.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--rerank-url".to_owned());
         args.push(url.trim().to_owned());
+        if let Some(model) = opts
+            .rerank_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            args.push("--rerank-model".to_owned());
+            args.push(model.trim().to_owned());
+        }
     }
     if let Some(url) = opts
         .memory_model_url
@@ -115,6 +137,26 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
     {
         args.push("--memory-model-url".to_owned());
         args.push(url.trim().to_owned());
+        if let Some(model) = opts
+            .memory_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            args.push("--memory-model".to_owned());
+            args.push(model.trim().to_owned());
+        }
+    }
+    if let Some(url) = opts.extract_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--extract-url".to_owned());
+        args.push(url.trim().to_owned());
+        if let Some(model) = opts
+            .extract_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            args.push("--extract-model".to_owned());
+            args.push(model.trim().to_owned());
+        }
     }
     if let Some(p) = opts.pipeline.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--pipeline".to_owned());
@@ -329,6 +371,39 @@ mod tests {
         assert!(codex.snippet.contains("[mcp_servers.opensecond_memory]"));
         assert!(codex.snippet.contains("--readonly"));
         assert!(codex.snippet.contains("repo:demo"));
+    }
+
+    #[test]
+    fn setup_forwards_model_and_extractor_flags() {
+        let opts = SetupOptions {
+            binary: "opensecond-memory".to_owned(),
+            embed_url: Some("http://127.0.0.1:8795/v1/embeddings".to_owned()),
+            embed_model: Some("embeddinggemma-300M".to_owned()),
+            rerank_url: Some("http://127.0.0.1:18996".to_owned()),
+            rerank_model: Some("bge-reranker-v2-m3".to_owned()),
+            memory_model_url: Some("http://127.0.0.1:18997".to_owned()),
+            memory_model: Some("opensecond-memory-4b-v1".to_owned()),
+            extract_url: Some("http://127.0.0.1:18998".to_owned()),
+            extract_model: Some("qwen2.5-3b-instruct".to_owned()),
+            ..SetupOptions::default()
+        };
+        let args = build_mcp_args(&opts);
+        for pair in [
+            ("--embed-url", "http://127.0.0.1:8795/v1/embeddings"),
+            ("--embed-model", "embeddinggemma-300M"),
+            ("--rerank-url", "http://127.0.0.1:18996"),
+            ("--rerank-model", "bge-reranker-v2-m3"),
+            ("--memory-model-url", "http://127.0.0.1:18997"),
+            ("--memory-model", "opensecond-memory-4b-v1"),
+            ("--extract-url", "http://127.0.0.1:18998"),
+            ("--extract-model", "qwen2.5-3b-instruct"),
+        ] {
+            let pos = args
+                .iter()
+                .position(|a| a == pair.0)
+                .unwrap_or_else(|| panic!("missing flag {}", pair.0));
+            assert_eq!(args.get(pos + 1).map(String::as_str), Some(pair.1));
+        }
     }
 
     #[test]

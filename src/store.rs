@@ -73,6 +73,28 @@ pub fn now_unix_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// One active fact missing an embedding vector for the currently configured embedding model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingEmbeddingFact {
+    /// Fact identifier.
+    pub fact_id: String,
+    /// Owning Space name.
+    pub space: String,
+    /// Preformatted text passed to the embedding endpoint.
+    pub text: String,
+}
+
+/// Summary returned by [`MemoryEngine::backfill_embeddings`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EmbeddingBackfillReport {
+    /// Number of previously unembedded active facts that now have vectors.
+    pub embedded: usize,
+    /// Number of facts whose embedding requests failed.
+    pub failed: usize,
+    /// Active facts still missing embeddings after this pass.
+    pub remaining: usize,
+}
+
 /// Core local-first memory engine backed by SQLite WAL + FTS5 and a plug-and-play
 /// [`MemoryPipeline`].
 #[derive(Debug)]
@@ -2956,6 +2978,140 @@ impl MemoryEngine {
             )
             .db()?;
         Ok(())
+    }
+
+    /// Lists active facts missing an embedding vector for the currently configured embedding model.
+    ///
+    /// Returns [`PendingEmbeddingFact`] items up to `limit`, plus the total count of active facts
+    /// still missing embeddings in the target Spaces.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on policy refusal or SQLite query failure.
+    pub fn list_facts_missing_embeddings(
+        &self,
+        space_opt: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<PendingEmbeddingFact>, usize), MemoryError> {
+        let Some(client) = self.embed.as_ref() else {
+            return Ok((Vec::new(), 0));
+        };
+        let model = client.model();
+        let spaces = match space_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("*") => self.visible_spaces()?,
+            Some(sp) => vec![self.policy.resolve_space(Some(sp))?],
+        };
+        let mut total_missing = 0_usize;
+        let mut batch = Vec::new();
+        for sp in spaces {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT f.id, f.title, f.subject, f.attribute, f.value, f.tags_json
+                     FROM facts f
+                     LEFT JOIN fact_embeddings e
+                       ON e.fact_id = f.id AND e.space = f.space AND e.model = ?2
+                     WHERE f.space = ?1 AND f.status = 'active' AND e.fact_id IS NULL
+                     ORDER BY f.updated_at DESC",
+                )
+                .db()?;
+            for row in stmt
+                .query_map(params![sp, model], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })
+                .db()?
+            {
+                let (id, title, subject, attribute, value, tags_json) = row.db()?;
+                total_missing += 1;
+                if batch.len() < limit {
+                    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                    let text = if tags.is_empty() {
+                        format!("{title}\n{subject} {attribute}: {value}")
+                    } else {
+                        format!(
+                            "{title}\n{subject} {attribute}: {value}\n{}",
+                            tags.join(" ")
+                        )
+                    };
+                    batch.push(PendingEmbeddingFact {
+                        fact_id: id,
+                        space: sp.clone(),
+                        text,
+                    });
+                }
+            }
+        }
+        Ok((batch, total_missing))
+    }
+
+    /// Persists one computed embedding vector for `fact_id` in `space`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::ReadOnly`] if read-only mode is active, or [`MemoryError::Storage`].
+    pub fn save_fact_embedding(
+        &self,
+        fact_id: &str,
+        space: &str,
+        model: &str,
+        vec: &[f32],
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        self.policy.check_write()?;
+        self.store_embedding(fact_id, space, model, vec, now_secs)
+    }
+
+    /// Backfills missing embeddings for active facts saved before an embedding server was connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::ReadOnly`] when read-only, [`MemoryError::InvalidInput`] if no
+    /// `--embed-url` is configured, or [`MemoryError::Storage`] on SQLite failure.
+    pub async fn backfill_embeddings(
+        &self,
+        space_opt: Option<&str>,
+        limit: usize,
+    ) -> Result<EmbeddingBackfillReport, MemoryError> {
+        self.policy.check_write()?;
+        let Some(client) = self.embed.clone() else {
+            return Err(MemoryError::InvalidInput(
+                "no embedding endpoint configured (pass --embed-url)".to_owned(),
+            ));
+        };
+        let (items, total_before) = self.list_facts_missing_embeddings(space_opt, limit.max(1))?;
+        let now_secs = now_unix_secs();
+        let mut embedded = 0_usize;
+        let mut failed = 0_usize;
+        for item in items {
+            match client.embed(&item.text).await {
+                Ok(vec) => {
+                    self.store_embedding(
+                        &item.fact_id,
+                        &item.space,
+                        client.model(),
+                        &vec,
+                        now_secs,
+                    )?;
+                    embedded += 1;
+                }
+                Err(err) => {
+                    tracing::warn!("embedding backfill failed for {}: {err}", item.fact_id);
+                    failed += 1;
+                }
+            }
+        }
+        Ok(EmbeddingBackfillReport {
+            embedded,
+            failed,
+            remaining: total_before.saturating_sub(embedded),
+        })
     }
 
     fn embedding_search(
