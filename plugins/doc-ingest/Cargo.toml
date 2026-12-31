@@ -1,0 +1,20 @@
+[package]
+name = "opensecond-memory-plugin-doc-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust multi-format document ingestion, ArchiveGuard security sniffer, Adaptive 3-tier & Parent-Child chunking, atomic reparse, inline OCC chunk revisions, and optional DocReader sidecar contract for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[lints]
+workspace = true

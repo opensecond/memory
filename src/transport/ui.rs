@@ -83,6 +83,7 @@ fn api_error(err: &MemoryError) -> Response {
         | MemoryError::CrossSpaceDenied { .. }
         | MemoryError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         MemoryError::InvalidSpace(_) | MemoryError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+        MemoryError::Conflict(_) => StatusCode::CONFLICT,
         MemoryError::NotFound(_) => StatusCode::NOT_FOUND,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };

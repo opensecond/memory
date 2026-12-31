@@ -16,6 +16,11 @@ members = [
     "plugins/graph",
     "plugins/rerank",
     "plugins/model-4b",
+    "plugins/doc-ingest",
+    "plugins/multimodal",
+    "plugins/faq-qa",
+    "plugins/wiki",
+    "plugins/data-tables",
 ]
 resolver = "3"
 
@@ -54,9 +59,15 @@ opensecond-memory-plugin-vector = { path = "plugins/vector" }
 opensecond-memory-plugin-graph = { path = "plugins/graph" }
 opensecond-memory-plugin-rerank = { path = "plugins/rerank" }
 opensecond-memory-plugin-model-4b = { path = "plugins/model-4b" }
+opensecond-memory-plugin-doc-ingest = { path = "plugins/doc-ingest" }
+opensecond-memory-plugin-multimodal = { path = "plugins/multimodal" }
+opensecond-memory-plugin-faq-qa = { path = "plugins/faq-qa" }
+opensecond-memory-plugin-wiki = { path = "plugins/wiki" }
+opensecond-memory-plugin-data-tables = { path = "plugins/data-tables" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
+flate2 = "1"
 hex = "0.4"
 hmac = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
@@ -121,6 +132,11 @@ opensecond-memory-plugin-vector = { workspace = true }
 opensecond-memory-plugin-graph = { workspace = true }
 opensecond-memory-plugin-rerank = { workspace = true }
 opensecond-memory-plugin-model-4b = { workspace = true }
+opensecond-memory-plugin-doc-ingest = { workspace = true }
+opensecond-memory-plugin-multimodal = { workspace = true }
+opensecond-memory-plugin-faq-qa = { workspace = true }
+opensecond-memory-plugin-wiki = { workspace = true }
+opensecond-memory-plugin-data-tables = { workspace = true }
 opensecond-mnemonic = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }

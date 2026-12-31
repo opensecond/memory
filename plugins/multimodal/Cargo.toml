@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-multimodal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Smart OCR (DecideOCR), VLM image observation, multimodal image evidence chunks, and timestamped ASR audio ingestion plugin for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
