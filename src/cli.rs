@@ -128,7 +128,20 @@ pub struct Cli {
     )]
     pub extract_model: String,
 
-    /// Retrieval pipeline preset (`default` or `sota`; defaults to `sota` when `--rerank-url` is set).
+    /// Optional local cognitive memory model server URL (`/v1/chat/completions`, e.g. `opensecond-memory-4b-v1`).
+    #[arg(long, global = true, env = "OPENSECOND_MEMORY_MODEL_URL")]
+    pub memory_model_url: Option<String>,
+
+    /// Local cognitive memory model alias when `--memory-model-url` is configured.
+    #[arg(
+        long,
+        global = true,
+        env = "OPENSECOND_MEMORY_MODEL_NAME",
+        default_value = "opensecond-memory-4b-v1"
+    )]
+    pub memory_model: String,
+
+    /// Retrieval pipeline preset (`default` or `sota`; defaults to `sota` when `--rerank-url` or `--memory-model-url` is set).
     #[arg(long, global = true, env = "OPENSECOND_MEMORY_PIPELINE", value_enum)]
     pub pipeline: Option<PipelinePreset>,
 
@@ -682,11 +695,22 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             cfg.api_key = std::env::var("OPENSECOND_MEMORY_EXTRACT_API_KEY").ok();
             cfg
         });
-    let preset = cli.pipeline.unwrap_or(if rerank_cfg.is_some() {
-        PipelinePreset::Sota
-    } else {
-        PipelinePreset::Default
-    });
+    let memory_model_cfg = cli
+        .memory_model_url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+        .map(|url| {
+            let mut cfg = crate::pipeline::MemoryModelConfig::new(url, cli.memory_model);
+            cfg.api_key = std::env::var("OPENSECOND_MEMORY_MODEL_API_KEY").ok();
+            cfg
+        });
+    let preset = cli
+        .pipeline
+        .unwrap_or(if rerank_cfg.is_some() || memory_model_cfg.is_some() {
+            PipelinePreset::Sota
+        } else {
+            PipelinePreset::Default
+        });
 
     let mut engine = MemoryEngine::open(&db_path, policy, embed_cfg)?;
     if preset == PipelinePreset::Sota {
@@ -703,6 +727,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
     }
     if let Some(ecfg) = extract_cfg {
         engine = engine.with_http_extractor(ecfg)?;
+    }
+    if let Some(mcfg) = memory_model_cfg {
+        engine = engine.with_memory_model(mcfg)?;
     }
     let now = now_unix_secs();
 
@@ -1258,11 +1285,11 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 };
                 let mut reports = Vec::with_capacity(target_spaces.len());
                 for sp in target_spaces {
-                    reports.push(engine.consolidate_space(
-                        sp.as_deref(),
-                        args.dry_run,
-                        args.show_rollups,
-                    )?);
+                    reports.push(
+                        engine
+                            .consolidate_space_async(sp.as_deref(), args.dry_run, args.show_rollups)
+                            .await?,
+                    );
                 }
                 if args.json {
                     if reports.len() == 1 {

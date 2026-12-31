@@ -34,8 +34,10 @@ use crate::pipeline::context::{ForgetEvent, IngestEvent, ModuleMode, RecallConte
 use crate::pipeline::extractor::{ExtractorConfig, HttpFactExtractor};
 use crate::pipeline::fusion::FusionPolicy;
 use crate::pipeline::ingest::IngestStage;
+use crate::pipeline::memory_model::{HttpMemoryModel, MemoryModelConfig};
 use crate::pipeline::rerank::{HttpReranker, RerankConfig, Reranker};
 use crate::pipeline::retrievers::Retriever;
+use crate::pipeline::verifier::apply_recall_gate_hop;
 use crate::pipeline::{MemoryPipeline, PipelineManifest, PipelineRecallOutcome};
 use crate::schema::init_connection;
 use crate::space::AccessPolicy;
@@ -44,7 +46,7 @@ use crate::types::{
     ConsolidationReport, EpisodeCard, EpisodeItem, FactRecord, FactStatus, FactTrail,
     ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
     LessonRecord, LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, ProfileView,
-    RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
+    RecallHit, RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
     RetentionReviewReceipt, RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
 };
 
@@ -77,6 +79,7 @@ pub struct MemoryEngine {
     pipeline: MemoryPipeline,
     http_reranker: Option<HttpReranker>,
     http_extractor: Option<HttpFactExtractor>,
+    memory_model: Option<HttpMemoryModel>,
 }
 
 impl Drop for MemoryEngine {
@@ -118,6 +121,7 @@ impl MemoryEngine {
             pipeline: MemoryPipeline::default_standard(),
             http_reranker: None,
             http_extractor: None,
+            memory_model: None,
         })
     }
 
@@ -146,6 +150,7 @@ impl MemoryEngine {
             pipeline: MemoryPipeline::default_standard(),
             http_reranker: None,
             http_extractor: None,
+            memory_model: None,
         })
     }
 
@@ -169,6 +174,30 @@ impl MemoryEngine {
     pub fn with_http_extractor(mut self, cfg: ExtractorConfig) -> Result<Self, MemoryError> {
         self.http_extractor = Some(HttpFactExtractor::new(cfg)?);
         Ok(self)
+    }
+
+    /// Attaches an optional local cognitive memory model client (`[OBSERVE]`, `[REFLECT]`,
+    /// `[RECALL_GATE]`, e.g. `opensecond-memory-4b-v1`) powering async consolidation and
+    /// read-time recall routing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidInput`] or [`MemoryError::Storage`] if configuration fails.
+    pub fn with_memory_model(mut self, cfg: MemoryModelConfig) -> Result<Self, MemoryError> {
+        self.memory_model = Some(HttpMemoryModel::new(cfg)?);
+        Ok(self)
+    }
+
+    /// Borrows the optional local cognitive memory model client, if configured.
+    #[must_use]
+    pub const fn memory_model(&self) -> Option<&HttpMemoryModel> {
+        self.memory_model.as_ref()
+    }
+
+    /// Returns `true` when a local cognitive memory model client is configured.
+    #[must_use]
+    pub const fn has_memory_model(&self) -> bool {
+        self.memory_model.is_some()
     }
 
     /// Borrows the optional async HTTP fact extractor, if configured.
@@ -196,8 +225,8 @@ impl MemoryEngine {
     }
 
     /// Hydrates all registered in-memory [`IngestStage`] subsystems (e.g. `OkapiBm25Subsystem`,
-    /// `EntityGraphSubsystem`, `PersonaSubsystem`, `EpisodicSubsystem`) by replaying existing
-    /// active facts from SQLite across every Space.
+    /// `EntityGraphSubsystem`, `ConsolidationSubsystem`) by replaying existing active facts
+    /// from SQLite across every Space.
     ///
     /// Call after attaching a multi-subsystem [`MemoryPipeline`] to an existing on-disk database.
     ///
@@ -375,35 +404,6 @@ impl MemoryEngine {
         self.db_path.as_deref()
     }
 
-    /// Returns the compiled living persona signals for `space` (subject to [`AccessPolicy`]),
-    /// populated by [`crate::pipeline::PersonaSubsystem`] when registered.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MemoryError`] if `space` is not authorized by [`AccessPolicy`].
-    pub fn compiled_persona(
-        &self,
-        space: Option<&str>,
-    ) -> Result<Vec<crate::pipeline::PersonaSignal>, MemoryError> {
-        let space = self.policy.resolve_space(space)?;
-        Ok(self.pipeline.compiled_persona(&space))
-    }
-
-    /// Returns the Space-isolated stratified chronological timeline arc (subject to
-    /// [`AccessPolicy`]), populated by [`crate::pipeline::BiTemporalTimelineSubsystem`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MemoryError`] if `space` is not authorized by [`AccessPolicy`].
-    pub fn timeline_arc(
-        &self,
-        space: Option<&str>,
-        max_entries: usize,
-    ) -> Result<Vec<crate::pipeline::TimelineEntry>, MemoryError> {
-        let space = self.policy.resolve_space(space)?;
-        Ok(self.pipeline.timeline_arc(&space, max_entries))
-    }
-
     /// Returns matching Level-2 [`LivingRollup`]s for `query` inside `space` (combining persisted
     /// SQLite rollups with the live [`crate::pipeline::ConsolidationSubsystem`]).
     ///
@@ -460,6 +460,69 @@ impl MemoryEngine {
             living_rollups,
             cursors,
         })
+    }
+
+    /// Runs hierarchical consolidation (`L0 -> L1 -> L2`) for `space` using the configured
+    /// local cognitive memory model (`[OBSERVE]` + `[REFLECT]`) when attached, falling back to
+    /// lightweight deterministic consolidation offline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on unauthorized Space, read-only refusal (when `!dry_run`), or
+    /// SQLite failure.
+    pub async fn consolidate_space_async(
+        &mut self,
+        space: Option<&str>,
+        dry_run: bool,
+        include_rollups: bool,
+    ) -> Result<ConsolidationReport, MemoryError> {
+        self.consolidate_space_async_at(space, dry_run, include_rollups, now_unix_secs())
+            .await
+    }
+
+    /// Runs model-backed (or offline fallback) hierarchical consolidation at `now_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on unauthorized Space, read-only refusal (when `!dry_run`), or
+    /// SQLite failure.
+    pub async fn consolidate_space_async_at(
+        &mut self,
+        space: Option<&str>,
+        dry_run: bool,
+        include_rollups: bool,
+        now_secs: i64,
+    ) -> Result<ConsolidationReport, MemoryError> {
+        let resolved = if dry_run {
+            self.policy.resolve_space(space)?
+        } else {
+            self.policy.resolve_write_space(space)?
+        };
+        let active = self.list_active_facts(&resolved)?;
+        if let Some(model) = self.memory_model.clone() {
+            let out = model.consolidate_facts(&resolved, &active, now_secs).await;
+            let backend = model.backend_label();
+            self.persist_consolidation_output_at(
+                Some(&resolved),
+                &backend,
+                &out,
+                active.len(),
+                dry_run,
+                include_rollups,
+                now_secs,
+            )
+        } else {
+            let out = consolidate_facts_deterministic(&resolved, &active, now_secs);
+            self.persist_consolidation_output_at(
+                Some(&resolved),
+                "deterministic",
+                &out,
+                active.len(),
+                dry_run,
+                include_rollups,
+                now_secs,
+            )
+        }
     }
 
     /// Runs deterministic hierarchical consolidation (`L0 -> L1 -> L2`) for `space` at the current
@@ -1344,6 +1407,64 @@ impl MemoryEngine {
             }
             res?
         };
+
+        if let Some(model) = self.memory_model.clone()
+            && !resp.query.is_empty()
+            && !resp.hits.is_empty()
+        {
+            let summaries: Vec<String> = resp
+                .hits
+                .iter()
+                .take(self.pipeline.verification_config().inspect_top_n)
+                .map(|h| format!("{}: {}", h.fact.title, h.fact.value))
+                .collect();
+            let has_card = target_spaces.iter().any(|sp| {
+                !self
+                    .load_living_rollups_raw(sp, None)
+                    .unwrap_or_default()
+                    .is_empty()
+            });
+            if let Some(decision) = model.route_recall(&resp.query, &summaries, has_card).await
+                && decision.need_hops == 1
+                && !decision.q2.trim().is_empty()
+            {
+                let vcfg = self.pipeline.verification_config();
+                let mut extra_hits = Vec::new();
+                for sp in &target_spaces {
+                    let ctx = RecallContext {
+                        space: sp.as_str(),
+                        query: resp.query.trim(),
+                        limit: final_limit,
+                        graph_hops: req.graph_hops.unwrap_or(1).min(3),
+                        include_superseded: req.include_superseded,
+                        now_secs,
+                        query_embedding: query_vec.as_deref(),
+                    };
+                    let mut sp_hits: Vec<RecallHit> = resp
+                        .hits
+                        .iter()
+                        .filter(|h| h.fact.space == *sp)
+                        .cloned()
+                        .collect();
+                    let before_len = sp_hits.len();
+                    let view = EngineStoreView::new(self);
+                    if let Ok(_trace) =
+                        apply_recall_gate_hop(&ctx, &view, &decision, vcfg, &mut sp_hits)
+                    {
+                        extra_hits.extend(sp_hits.into_iter().skip(before_len));
+                    }
+                }
+                if !extra_hits.is_empty() {
+                    let existing_ids: BTreeSet<String> =
+                        resp.hits.iter().map(|h| h.fact.id.clone()).collect();
+                    for eh in extra_hits {
+                        if !existing_ids.contains(&eh.fact.id) {
+                            resp.hits.push(eh);
+                        }
+                    }
+                }
+            }
+        }
 
         if let Some(reranker) = self.http_reranker.clone()
             && !resp.query.is_empty()

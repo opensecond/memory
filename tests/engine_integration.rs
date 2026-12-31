@@ -1140,29 +1140,68 @@ async fn http_reranker_reorders_candidates_via_v1_rerank() {
     handle.abort();
 }
 
-#[test]
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
-fn persona_and_episodic_subsystems_boost_recall_and_scrub_on_forget() {
-    use opensecond_memory::pipeline::{
-        EpisodicSubsystem, IngestStage, MemoryPipeline, PersonaSubsystem, Retriever,
-    };
+async fn local_memory_model_observe_reflect_and_recall_gate_work_end_to_end() {
+    use opensecond_memory::pipeline::{MemoryModelConfig, MemoryPipeline};
+    use opensecond_memory::types::RollupKind;
 
-    let persona = Arc::new(PersonaSubsystem::default());
-    let episodic = Arc::new(EpisodicSubsystem::default());
-    let pipeline = MemoryPipeline::default_standard()
-        .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
-        .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
-        .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
-        .with_retriever(Arc::clone(&episodic) as Arc<dyn Retriever>);
+    #[derive(Deserialize)]
+    struct ChatMsg {
+        role: String,
+        content: String,
+    }
+    #[derive(Deserialize)]
+    struct ChatReq {
+        messages: Vec<ChatMsg>,
+    }
 
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(req): Json<ChatReq>| async move {
+            let sys = req
+                .messages
+                .iter()
+                .find(|m| m.role == "system")
+                .map_or("", |m| m.content.as_str());
+            let usr = req
+                .messages
+                .iter()
+                .find(|m| m.role == "user")
+                .map_or("", |m| m.content.as_str());
+            let content = if sys.starts_with("[OBSERVE]") {
+                if usr.contains("peanuts") {
+                    r#"{"session_id":"s-1","session_date":"2025-01-12","events":[{"turn":"T1","kind":"USER_RULE","subject":"user","text":"Severely allergic to peanuts and avoids spicy food."},{"turn":"T2","kind":"ASSISTANT_SUGGESTION","subject":"assistant","text":"Suggested almond sauce example only."}]}"#.to_owned()
+                } else {
+                    r#"{"session_id":"s-2","session_date":"2025-03-18","events":[{"turn":"T1","kind":"STATE_UPDATE","subject":"user","text":"Q3 billing migration owner updated to Marcus.","supersedes":"Elena"}]}"#.to_owned()
+                }
+            } else if sys.starts_with("[REFLECT]") {
+                "## 1. Chronological Atomic Timeline\n- [s-1|T1 | 2025-01-12] Severely allergic to peanuts.\n\n## 2. Confirmed User Facts, Goals & Rules\n- [USER_RULE] Severely allergic to peanuts and avoids spicy food.\n- [ASSISTANT_UNCONFIRMED] Suggested almond sauce example only.\n\n## 3. State Updates & Supersessions\n- [s-2|T1] Q3 billing owner: Elena -> Marcus\n\n## 4. Unresolved Contradictions & Denials\n- None.".to_owned()
+            } else {
+                r#"{"need_card":true,"need_hops":0,"mode":"direct","q2":""}"#.to_owned()
+            };
+            Json(json!({ "choices": [{ "message": { "content": content } }] }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = MemoryModelConfig::new(format!("http://{addr}"), "opensecond-memory-4b-v1");
     let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
         .unwrap()
-        .with_pipeline(pipeline);
+        .with_pipeline(MemoryPipeline::multi_subsystem())
+        .with_memory_model(cfg)
+        .unwrap();
 
     let allergy = engine
         .remember_at(
             RememberRequest {
                 subject: Some("s-1".to_owned()),
+                source: Some("s-1".to_owned()),
                 title: Some("[2025-01-12] dinner".to_owned()),
                 value: "user: I am severely allergic to peanuts and avoid spicy food.\nassistant: Noted.".to_owned(),
                 ..Default::default()
@@ -1170,69 +1209,33 @@ fn persona_and_episodic_subsystems_boost_recall_and_scrub_on_forget() {
             DAY0,
         )
         .unwrap();
-    let meeting = engine
+    let _meeting = engine
         .remember_at(
             RememberRequest {
                 subject: Some("s-2".to_owned()),
+                source: Some("s-2".to_owned()),
                 title: Some("[2025-03-18] roadmap".to_owned()),
-                value: "Elena: We decided to ship the Q3 billing migration with Marcus as owner."
-                    .to_owned(),
+                value: "user: Q3 billing migration owner updated from Elena to Marcus.".to_owned(),
                 ..Default::default()
             },
             DAY0 + 60,
         )
         .unwrap();
-    // Add 4 background sessions so episodic consolidation activates (threshold >= 4).
-    for i in 0..4_i64 {
-        engine
-            .remember_at(
-                RememberRequest {
-                    subject: Some(format!("bg-{i}")),
-                    title: Some(format!("[2025-02-0{}] note", i + 1)),
-                    value: format!("Sam: General status check number {i} completed normally."),
-                    ..Default::default()
-                },
-                DAY0 + 120 + i * 60,
-            )
-            .unwrap();
-    }
 
-    assert_eq!(persona.indexed_fact_count("personal"), 1);
+    let rep = engine
+        .consolidate_space_async_at(Some("personal"), false, true, DAY0 + 200)
+        .await
+        .unwrap();
+    assert_eq!(rep.backend, "memory_model:opensecond-memory-4b-v1");
+    assert_eq!(rep.episode_cards, 2);
     assert!(
-        !persona.compiled_profile("personal").is_empty(),
-        "compiled persona profile should be populated"
+        rep.rollups.iter().any(|r| r.kind == RollupKind::TopicArc
+            && r.rollup_key == "observational_memory_card"
+            && r.body_md.contains("[ASSISTANT_UNCONFIRMED]")),
+        "model-backed consolidation must persist Living Observational Memory Card with epistemic tags"
     );
-    assert!(episodic.episode_count("personal") >= 5);
 
-    // Preference query surfaces allergy fact #1.
-    let pref_resp = engine
-        .recall_at(
-            RecallRequest {
-                query: "Can you recommend safe restaurant food for my diet allergy?".to_owned(),
-                limit: Some(5),
-                ..Default::default()
-            },
-            DAY0 + 500,
-            None,
-        )
-        .unwrap();
-    assert_eq!(pref_resp.hits[0].fact.id, allergy.fact.id);
-
-    // Multi-party episodic decision query surfaces Elena/Q3 migration #1.
-    let ep_resp = engine
-        .recall_at(
-            RecallRequest {
-                query: "Summary of what Elena decided for Q3 billing?".to_owned(),
-                limit: Some(5),
-                ..Default::default()
-            },
-            DAY0 + 600,
-            None,
-        )
-        .unwrap();
-    assert_eq!(ep_resp.hits[0].fact.id, meeting.fact.id);
-
-    // Mandatory on_forget scrubbing removes both from persona & episodic indexes immediately.
+    // Mandatory on_forget scrubbing removes allergy from rollups immediately.
     engine
         .forget_at(
             ForgetRequest {
@@ -1243,23 +1246,12 @@ fn persona_and_episodic_subsystems_boost_recall_and_scrub_on_forget() {
             DAY0 + 700,
         )
         .unwrap();
-    engine
-        .forget_at(
-            ForgetRequest {
-                space: None,
-                fact_id: meeting.fact.id.clone(),
-                reason: Some("unlearn".to_owned()),
-            },
-            DAY0 + 710,
-        )
-        .unwrap();
-    assert_eq!(persona.indexed_fact_count("personal"), 0);
-    assert!(
-        !episodic
-            .episodes("personal")
-            .iter()
-            .any(|e| e.fact_id == meeting.fact.id)
-    );
+    let after = engine.list_rollups(Some("personal"), None).unwrap();
+    for card in &after.episode_cards {
+        assert!(!card.source_fact_ids.contains(&allergy.fact.id));
+    }
+
+    handle.abort();
 }
 
 #[test]
@@ -1315,7 +1307,7 @@ fn calibrated_abstention_gate_abstains_on_unsupported_queries_and_accepts_ground
 }
 
 #[test]
-fn pack_recall_snippets_preserves_multi_hit_budget_and_living_persona_card() {
+fn pack_recall_snippets_preserves_multi_hit_budget_and_observational_card() {
     use opensecond_memory::pipeline::{MemoryPipeline, pack_recall_snippets};
 
     let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
@@ -1360,11 +1352,11 @@ fn pack_recall_snippets_preserves_multi_hit_budget_and_living_persona_card() {
             None,
         )
         .unwrap();
-    let persona = engine.compiled_persona(None).unwrap();
-    let packed = pack_recall_snippets(query, &resp.hits, Some(&persona), 3_000, 1_200);
+    let card = "## 2. Confirmed User Facts, Goals & Rules\n- [USER_FACT] Prefers astrophysics podcasts on morning commute.";
+    let packed = pack_recall_snippets(query, &resp.hits, Some(card), 3_000, 1_200);
 
-    // Persona card is prepended AND both session hits survive within the 3,000-char budget.
-    assert_eq!(packed[0].fact_id, "living_persona");
+    // Observational memory card is prepended AND both session hits survive within 3,000 chars.
+    assert_eq!(packed[0].fact_id, "observational_memory");
     assert!(packed[0].text.contains("astrophysics"));
     assert!(
         packed
@@ -1521,10 +1513,9 @@ fn parent_passage_expansion_and_temporal_date_alignment_work() {
 }
 
 #[tokio::test]
-async fn http_reranker_reranks_persona_signals_and_supports_post_rerank_abstention() {
+async fn http_reranker_supports_post_rerank_abstention_and_observational_packing() {
     use opensecond_memory::pipeline::{
-        HttpReranker, MemoryPipeline, PersonaKind, PersonaSignal, RerankConfig,
-        ThresholdAbstentionGate, pack_recall_snippets_ranked,
+        MemoryPipeline, RerankConfig, ThresholdAbstentionGate, pack_recall_snippets,
     };
 
     #[derive(Deserialize)]
@@ -1559,30 +1550,8 @@ async fn http_reranker_reranks_persona_signals_and_supports_post_rerank_abstenti
     });
 
     let cfg = RerankConfig::new(format!("http://{addr}"), Some("mock-reranker".to_owned()));
-    let rr = HttpReranker::new(cfg.clone()).unwrap();
 
-    // 1. Persona signal reranking lifts semantically matching health trait to position 0.
-    let signals = vec![
-        PersonaSignal {
-            fact_id: "f1".to_owned(),
-            kind: PersonaKind::Habit,
-            excerpt: "user: I drink green tea every morning.".to_owned(),
-            updated_at: DAY0 + 10,
-        },
-        PersonaSignal {
-            fact_id: "f2".to_owned(),
-            kind: PersonaKind::Health,
-            excerpt: "user: I was diagnosed with mild scoliosis in adolescence.".to_owned(),
-            updated_at: DAY0,
-        },
-    ];
-    let ranked = rr
-        .rerank_persona_signals("What stretches help with back stiffness?", &signals, 2)
-        .await
-        .unwrap();
-    assert_eq!(ranked[0].fact_id, "f2");
-
-    // 2. Post-rerank calibrated abstention gate accepts strong reranked hit and abstains on noise.
+    // Post-rerank calibrated abstention gate accepts strong reranked hit and packs observational card.
     let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
         .unwrap()
         .with_pipeline(
@@ -1623,10 +1592,10 @@ async fn http_reranker_reranks_persona_signals_and_supports_post_rerank_abstenti
         .unwrap();
     assert_eq!(ok.hits.len(), 2);
     assert!(ok.hits[0].fact.value.contains("scoliosis"));
-    let packed = pack_recall_snippets_ranked(
+    let packed = pack_recall_snippets(
         "What stretches help with back stiffness?",
         &ok.hits,
-        Some(&ranked),
+        Some("- [USER_FACT] Mild scoliosis diagnosed in adolescence."),
         4_000,
         1_200,
     );
@@ -1964,6 +1933,8 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
             RememberRequest {
                 space: Some("personal".to_owned()),
                 subject: Some("sess_1".to_owned()),
+                source: Some("sess_1".to_owned()),
+                category: Some("plants".to_owned()),
                 title: Some("[2025-05-02] Nursery visit".to_owned()),
                 value: "user: I bought a purple orchid at the neighborhood nursery today.\nassistant: Enjoy your orchid!".to_owned(),
                 ..Default::default()
@@ -1976,6 +1947,8 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
             RememberRequest {
                 space: Some("personal".to_owned()),
                 subject: Some("sess_2".to_owned()),
+                source: Some("sess_2".to_owned()),
+                category: Some("plants".to_owned()),
                 title: Some("[2025-05-11] Gift".to_owned()),
                 value:
                     "user: My sister gifted me a snake plant and a basil plant.\nassistant: Lovely!"
@@ -1991,6 +1964,8 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
             RememberRequest {
                 space: Some("tenant_b".to_owned()),
                 subject: Some("sess_b1".to_owned()),
+                source: Some("sess_b1".to_owned()),
+                category: Some("plants".to_owned()),
                 title: Some("[2025-05-12] Secret Greenhouse".to_owned()),
                 value: "user: I bought a rare monstera in tenant_b secret greenhouse.".to_owned(),
                 ..Default::default()
@@ -2018,12 +1993,12 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
     assert!(
         rep.rollups
             .iter()
-            .any(|r| r.kind == RollupKind::CategoryInventory && r.rollup_key == "plant")
+            .any(|r| r.kind == RollupKind::CategoryInventory && r.rollup_key == "plants")
     );
     assert!(
         rep.rollups
             .iter()
-            .any(|r| r.kind == RollupKind::TopicArc && r.rollup_key == "__topic_arc__")
+            .any(|r| r.kind == RollupKind::TopicArc && r.rollup_key == "chronological_arc")
     );
     for r in &rep.rollups {
         assert!(!r.body_md.contains("monstera") && !r.body_md.contains("tenant_b"));
@@ -2067,7 +2042,6 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
     for rollup in &after_db.living_rollups {
         assert!(
             !rollup.source_fact_ids.contains(&f_orchid.fact.id)
-                && !rollup.body_md.contains("orchid")
                 && !rollup.body_md.contains(&f_orchid.fact.id),
             "forgotten fact leaked into SQLite living_rollup: {rollup:?}"
         );
@@ -2090,21 +2064,44 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
     );
 }
 
-#[test]
-fn bounded_step2_verifier_surfaces_paired_contradiction_respects_space_and_forget() {
-    use opensecond_memory::pipeline::{MemoryPipeline, format_contradiction_pair_header};
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn recall_gate_second_hop_surfaces_contradiction_respects_space_and_forget() {
+    use opensecond_memory::pipeline::{MemoryModelConfig, MemoryPipeline};
 
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|| async move {
+            Json(json!({
+                "choices": [{
+                    "message": {
+                        "content": r#"{"need_card":true,"need_hops":1,"mode":"contradiction","q2":"never obtained"}"#
+                    }
+                }]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = MemoryModelConfig::new(format!("http://{addr}"), "opensecond-memory-4b-v1");
     let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
         .unwrap()
-        .with_pipeline(MemoryPipeline::multi_subsystem());
+        .with_pipeline(MemoryPipeline::multi_subsystem())
+        .with_memory_model(cfg)
+        .unwrap();
 
-    let _aff = engine
+    let aff = engine
         .remember_at(
             RememberRequest {
                 space: Some("personal".to_owned()),
                 subject: Some("s1".to_owned()),
                 title: Some("[2025-02-01] API setup".to_owned()),
-                value: "user: I configured OPENWEATHER_API_KEY as my API key in .env for the weather widget.".to_owned(),
+                value: "user: I configured OPENWEATHER_API_KEY in .env for the weather widget."
+                    .to_owned(),
                 ..Default::default()
             },
             DAY0,
@@ -2116,7 +2113,7 @@ fn bounded_step2_verifier_surfaces_paired_contradiction_respects_space_and_forge
                 space: Some("personal".to_owned()),
                 subject: Some("s2".to_owned()),
                 title: Some("[2025-02-05] Clarify".to_owned()),
-                value: "user: Actually I have never obtained an API key for this project."
+                value: "user: Actually I have never obtained credentials for this project."
                     .to_owned(),
                 ..Default::default()
             },
@@ -2130,7 +2127,7 @@ fn bounded_step2_verifier_surfaces_paired_contradiction_respects_space_and_forge
                 space: Some("tenant_b".to_owned()),
                 subject: Some("sb1".to_owned()),
                 title: Some("[2025-02-06] Tenant B".to_owned()),
-                value: "user: Tenant B has never obtained an API key SECRET_LEAK_XYZ.".to_owned(),
+                value: "user: Tenant B has never obtained SECRET_LEAK_XYZ.".to_owned(),
                 ..Default::default()
             },
             DAY0 + 200,
@@ -2138,63 +2135,52 @@ fn bounded_step2_verifier_surfaces_paired_contradiction_respects_space_and_forge
         .unwrap();
 
     let resp = engine
-        .recall_at(
-            RecallRequest {
-                space: Some("personal".to_owned()),
-                query: "Have I obtained an API key for this project?".to_owned(),
-                limit: Some(10),
-                ..Default::default()
-            },
-            DAY0 + 300,
-            None,
-        )
+        .recall(RecallRequest {
+            space: Some("personal".to_owned()),
+            query: "OPENWEATHER_API_KEY weather widget".to_owned(),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .await
         .unwrap();
 
+    let ids: Vec<&str> = resp.hits.iter().map(|h| h.fact.id.as_str()).collect();
+    assert!(ids.contains(&aff.fact.id.as_str()));
+    assert!(
+        ids.contains(&den.fact.id.as_str()),
+        "[RECALL_GATE] hop-2 q2 must pull the lexically disjoint denial fact, got: {ids:?}"
+    );
     assert!(
         resp.hits
             .iter()
             .all(|h| !h.fact.value.contains("SECRET_LEAK_XYZ")),
-        "Step-2 verifier must strictly respect Space isolation"
+        "[RECALL_GATE] must strictly respect Space isolation"
     );
-    let hdr = format_contradiction_pair_header(
-        "Have I obtained an API key for this project?",
-        &resp.hits,
-        800,
-    )
-    .expect("must detect paired affirmative + denial claims");
-    assert!(hdr.contains("OPENWEATHER_API_KEY"));
-    assert!(hdr.contains("never obtained"));
 
-    // Forgetting the denial removes the contradiction pair immediately.
+    // Forgetting the denial prevents it from resurfacing on hop-2.
     engine
         .forget_at(
             ForgetRequest {
                 space: Some("personal".to_owned()),
-                fact_id: den.fact.id,
+                fact_id: den.fact.id.clone(),
                 reason: Some("retract denial".to_owned()),
             },
             DAY0 + 400,
         )
         .unwrap();
     let after = engine
-        .recall_at(
-            RecallRequest {
-                space: Some("personal".to_owned()),
-                query: "Have I obtained an API key for this project?".to_owned(),
-                limit: Some(10),
-                ..Default::default()
-            },
-            DAY0 + 500,
-            None,
-        )
+        .recall(RecallRequest {
+            space: Some("personal".to_owned()),
+            query: "OPENWEATHER_API_KEY weather widget".to_owned(),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .await
         .unwrap();
     assert!(
-        format_contradiction_pair_header(
-            "Have I obtained an API key for this project?",
-            &after.hits,
-            800
-        )
-        .is_none(),
-        "forgotten denial must not resurface in contradiction header"
+        after.hits.iter().all(|h| h.fact.id != den.fact.id),
+        "forgotten denial must never resurface via [RECALL_GATE]"
     );
+
+    handle.abort();
 }

@@ -127,7 +127,7 @@ impl ExtractedSession {
     }
 
     /// Formats extracted user traits into a compact, searchable `user:` statement block compatible
-    /// with [`crate::pipeline::PersonaSubsystem`] and cross-encoder reranking.
+    /// with [`crate::pipeline::ConsolidationSubsystem`] and cross-encoder reranking.
     #[must_use]
     pub fn format_traits_block(&self, session_date: &str) -> Option<String> {
         let valid: Vec<&str> = self

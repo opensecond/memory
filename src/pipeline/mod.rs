@@ -21,17 +21,14 @@ pub mod chunking;
 pub mod consolidator;
 pub mod context;
 pub mod entity_graph;
-pub mod episodic;
 pub mod extractor;
 pub mod fusion;
 pub mod ingest;
 pub mod intent;
-pub mod ledger;
+pub mod memory_model;
 pub mod multihop;
-pub mod persona;
 pub mod rerank;
 pub mod retrievers;
-pub mod timeline;
 pub mod verifier;
 
 use std::collections::BTreeMap;
@@ -43,9 +40,8 @@ use crate::error::MemoryError;
 pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
-    PackedMemorySnippet, expand_parent_passage, extract_focused_passage,
-    format_contradiction_pair_header, format_persona_header, pack_recall_snippets,
-    pack_recall_snippets_ranked, split_turn_chunks,
+    PackedMemorySnippet, expand_parent_passage, extract_focused_passage, pack_recall_snippets,
+    split_turn_chunks,
 };
 pub use crate::pipeline::consolidator::{
     ConsolidationOutput, ConsolidationSubsystem, HttpConsolidator, compile_rollups_from_episodes,
@@ -57,7 +53,6 @@ pub use crate::pipeline::context::{
     RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView,
 };
 pub use crate::pipeline::entity_graph::{EntityGraphConfig, EntityGraphSubsystem};
-pub use crate::pipeline::episodic::{EpisodeSummary, EpisodicSubsystem};
 pub use crate::pipeline::extractor::{
     AtomicFact, ExtractedSession, ExtractorConfig, HttpFactExtractor, parse_extracted_json,
 };
@@ -66,22 +61,22 @@ pub use crate::pipeline::ingest::IngestStage;
 pub use crate::pipeline::intent::{
     IntentProfile, QueryIntent, classify_query_intent, decompose_query,
 };
-pub use crate::pipeline::ledger::CategoryLedgerSubsystem;
+pub use crate::pipeline::memory_model::{
+    DEFAULT_MEMORY_MODEL, EpistemicKind, HttpMemoryModel, MemoryModelConfig, ObservedEvent,
+    ObservedSession, RecallGateDecision, RecallGateMode, parse_or_salvage_observe_json,
+    parse_recall_gate_json,
+};
 pub use crate::pipeline::multihop::{
     IterativeBridgeRetriever, extract_bridge_entities_from_passage,
 };
-pub use crate::pipeline::persona::{PersonaKind, PersonaSignal, PersonaSubsystem};
 pub use crate::pipeline::rerank::{
     HttpReranker, PassThroughReranker, RerankConfig, RerankedText, Reranker,
 };
 pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };
-pub use crate::pipeline::timeline::{BiTemporalTimelineSubsystem, TimelineEntry};
 pub use crate::pipeline::verifier::{
-    BoundedRecallVerifier, BoundedVerificationConfig, GapSignal, VerificationPlan,
-    VerificationQuery, VerificationQueryKind, VerificationTrace, classify_fact_polarity,
-    find_contradiction_pair, inspect_recall_sufficiency,
+    BoundedVerificationConfig, VerificationTrace, apply_recall_gate_hop,
 };
 use crate::types::{EpisodeCard, LivingRollup, RecallHit};
 
@@ -138,10 +133,8 @@ pub struct MemoryPipeline {
     fusion: Arc<dyn FusionPolicy>,
     reranker: Arc<dyn Reranker>,
     abstention_gate: Arc<dyn AbstentionGate>,
-    persona_ref: Option<Arc<PersonaSubsystem>>,
-    timeline_ref: Option<Arc<BiTemporalTimelineSubsystem>>,
     consolidation_ref: Option<Arc<ConsolidationSubsystem>>,
-    verifier: Option<BoundedRecallVerifier>,
+    verification_config: BoundedVerificationConfig,
     modes: BTreeMap<String, ModuleMode>,
 }
 
@@ -166,33 +159,25 @@ impl MemoryPipeline {
             fusion: Arc::new(AdaptiveHybridFusion::default()),
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
-            persona_ref: None,
-            timeline_ref: None,
             consolidation_ref: None,
-            verifier: None,
+            verification_config: BoundedVerificationConfig::default(),
             modes: BTreeMap::new(),
         }
     }
 
-    /// Builds the multi-subsystem cognitive pipeline combining:
+    /// Builds the clean cognitive pipeline combining deterministic infrastructure (Group A) with
+    /// local cognitive memory model consolidation (L0→L1→L2):
     /// - `Fts5Retriever` (SQLite FTS5 BM25)
     /// - `OkapiBm25Subsystem` (full-document Okapi BM25)
     /// - `VectorRetriever` (optional dense embeddings)
     /// - `ConceptGraphRetriever` (explicit `concept_edges` spreading activation)
-    /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with ADR 0052 lateral-inhibition multi-hop spreading)
-    /// - `PersonaSubsystem` (Living Persona Compiler for preferences, health, habits, and updates)
-    /// - `EpisodicSubsystem` (Hierarchical Episodic Consolidation for participants, dates, and decisions)
-    /// - `BiTemporalTimelineSubsystem` (Chronological arc stratification, contradiction-denial surfacing, and latest-seq recency)
-    /// - `CategoryLedgerSubsystem` (Zero-loss additive category-indexed fact ledger for hypernym counting & aggregation)
-    /// - `ConsolidationSubsystem` (L0→L1→L2 hierarchical episode cards & living rollups for counting, arcs, and contradictions)
-    /// - Intent-aware `AdaptiveHybridFusion`
+    /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with lateral-inhibition multi-hop spreading)
+    /// - `IterativeBridgeRetriever` (structural multi-hop bridge expansion)
+    /// - `ConsolidationSubsystem` (Space-isolated L0→L1→L2 episode cards & living rollups powered by `HttpMemoryModel`)
+    /// - `AdaptiveHybridFusion` + FSRS-5 retention
     pub fn multi_subsystem() -> Self {
         let bm25 = Arc::new(OkapiBm25Subsystem::default());
         let entity_graph = Arc::new(EntityGraphSubsystem::default());
-        let persona = Arc::new(PersonaSubsystem::default());
-        let episodic = Arc::new(EpisodicSubsystem::default());
-        let timeline = Arc::new(BiTemporalTimelineSubsystem::default());
-        let ledger = Arc::new(CategoryLedgerSubsystem::default());
         let consolidation = Arc::new(ConsolidationSubsystem::default());
         let mut p = Self::default_standard()
             .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
@@ -200,20 +185,9 @@ impl MemoryPipeline {
             .with_ingest_stage(Arc::clone(&entity_graph) as Arc<dyn IngestStage>)
             .with_retriever(entity_graph as Arc<dyn Retriever>)
             .with_retriever(Arc::new(IterativeBridgeRetriever::default()))
-            .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
-            .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
-            .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
-            .with_retriever(episodic as Arc<dyn Retriever>)
-            .with_ingest_stage(Arc::clone(&timeline) as Arc<dyn IngestStage>)
-            .with_retriever(Arc::clone(&timeline) as Arc<dyn Retriever>)
-            .with_ingest_stage(Arc::clone(&ledger) as Arc<dyn IngestStage>)
-            .with_retriever(ledger as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&consolidation) as Arc<dyn IngestStage>)
             .with_retriever(Arc::clone(&consolidation) as Arc<dyn Retriever>);
-        p.persona_ref = Some(persona);
-        p.timeline_ref = Some(timeline);
         p.consolidation_ref = Some(consolidation);
-        p.verifier = Some(BoundedRecallVerifier::default());
         p
     }
 
@@ -232,36 +206,10 @@ impl MemoryPipeline {
             fusion: Arc::new(AdaptiveHybridFusion::default()),
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
-            persona_ref: None,
-            timeline_ref: None,
             consolidation_ref: None,
-            verifier: None,
+            verification_config: BoundedVerificationConfig::default(),
             modes: BTreeMap::new(),
         }
-    }
-
-    /// Returns the compiled living persona signals for `space` if a [`PersonaSubsystem`] is
-    /// registered and active in this pipeline (empty otherwise).
-    pub fn compiled_persona(&self, space: &str) -> Vec<PersonaSignal> {
-        let Some(ref persona) = self.persona_ref else {
-            return Vec::new();
-        };
-        if self.mode(IngestStage::id(persona.as_ref())) == ModuleMode::Off {
-            return Vec::new();
-        }
-        persona.compiled_profile(space)
-    }
-
-    /// Returns the Space-isolated stratified chronological timeline arc if a
-    /// [`BiTemporalTimelineSubsystem`] is registered and active in this pipeline.
-    pub fn timeline_arc(&self, space: &str, max_entries: usize) -> Vec<TimelineEntry> {
-        let Some(ref timeline) = self.timeline_ref else {
-            return Vec::new();
-        };
-        if self.mode(IngestStage::id(timeline.as_ref())) == ModuleMode::Off {
-            return Vec::new();
-        }
-        timeline.timeline_arc(space, max_entries)
     }
 
     /// Returns matching Level-2 [`LivingRollup`]s for `query` inside `space` if a
@@ -294,6 +242,19 @@ impl MemoryPipeline {
         }
     }
 
+    /// Returns the bounded Step-2 recall-gate verification configuration.
+    #[must_use]
+    pub const fn verification_config(&self) -> BoundedVerificationConfig {
+        self.verification_config
+    }
+
+    /// Updates the bounded Step-2 recall-gate verification configuration (builder style).
+    #[must_use]
+    pub const fn with_verification_config(mut self, config: BoundedVerificationConfig) -> Self {
+        self.verification_config = config;
+        self
+    }
+
     /// Returns the active [`ModuleMode`] for `module_id` (defaults to [`ModuleMode::Active`]).
     pub fn mode(&self, module_id: &str) -> ModuleMode {
         self.modes
@@ -311,13 +272,6 @@ impl MemoryPipeline {
     #[must_use]
     pub fn with_mode(mut self, module_id: impl Into<String>, mode: ModuleMode) -> Self {
         self.set_mode(module_id, mode);
-        self
-    }
-
-    /// Attaches a bounded Step-2 [`BoundedRecallVerifier`] to this pipeline (builder style).
-    #[must_use]
-    pub fn with_verifier(mut self, verifier: BoundedRecallVerifier) -> Self {
-        self.verifier = Some(verifier);
         self
     }
 
@@ -605,31 +559,10 @@ impl MemoryPipeline {
         }
 
         // 4. Fuse multi-retriever candidates with FSRS-5 retention.
-        let mut fused = self.fusion.fuse(ctx, store, &outputs)?;
-
-        // 4b. Bounded Step-2 Agentic Recall Verification (`Reflect -> Re-query -> Verify`):
-        //     zero extra work on clear ~80% fast-path queries; max 1 extra round (<=2 targeted
-        //     Space-scoped micro-queries) when an evidence gap or one-sided contradiction fires.
-        let verification = if let Some(ref verifier) = self.verifier {
-            match self.mode(verifier.id()) {
-                ModuleMode::Off => VerificationTrace::default(),
-                ModuleMode::Shadow => {
-                    let plan = inspect_recall_sufficiency(ctx.query, &fused, verifier.config);
-                    if plan.triggered {
-                        shadow_observations.push(ShadowObservation {
-                            module_id: verifier.id().to_owned(),
-                            slot: "agentic_verifier".to_owned(),
-                            item_count: plan.micro_queries.len(),
-                            note: Some(format!("signals={:?}", plan.signals)),
-                        });
-                    }
-                    VerificationTrace::default()
-                }
-                ModuleMode::Active => verifier.verify_and_augment(ctx, store, &mut fused)?,
-            }
-        } else {
-            VerificationTrace::default()
-        };
+        //    Model-driven Step-2 `[RECALL_GATE]` augmentation runs asynchronously in
+        //    `MemoryEngine::recall` when an `HttpMemoryModel` is configured.
+        let fused = self.fusion.fuse(ctx, store, &outputs)?;
+        let verification = VerificationTrace::default();
 
         // 5. Stage-2 reranking.
         let mut reranked = match self.mode(self.reranker.id()) {

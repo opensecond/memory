@@ -1057,11 +1057,11 @@ async fn consolidate_handler(
         return unauthorized();
     }
     let mut guard = state.server.lock().await;
-    match guard.engine_mut().consolidate_space(
-        body.space.as_deref(),
-        body.dry_run,
-        body.include_rollups,
-    ) {
+    match guard
+        .engine_mut()
+        .consolidate_space_async(body.space.as_deref(), body.dry_run, body.include_rollups)
+        .await
+    {
         Ok(report) => (StatusCode::OK, axum::Json(report)).into_response(),
         Err(err) => api_error(&err),
     }
