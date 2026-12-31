@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pipeline::intent::classify_query_intent;
 use crate::pipeline::persona::{PersonaKind, PersonaSignal};
+use crate::pipeline::verifier::find_contradiction_pair;
 use crate::types::RecallHit;
 
 /// One budgeted, query-focused memory passage ready to pass to an LLM reader or MCP caller.
@@ -400,6 +401,34 @@ fn head_and_tail(s: &str, max_chars: usize) -> String {
     format!("{head}\n[...]\n{tail}")
 }
 
+/// Formats a compact `[Conflicting Claims Detected — Paired Provenance]` header when `query`
+/// asks to verify prior self-claims (`intent.is_contradiction_check`) and `hits` contain BOTH
+/// an affirmative claim and a denial/negation claim sharing selective query terms.
+///
+/// Strictly additive and grounded to verbatim excerpts with fact provenance so downstream
+/// Readers and Agents explicitly report the unresolved conflict instead of silently picking
+/// only one side.
+#[must_use]
+pub fn format_contradiction_pair_header(
+    query: &str,
+    hits: &[RecallHit],
+    max_chars: usize,
+) -> Option<String> {
+    if hits.is_empty() || max_chars < 120 {
+        return None;
+    }
+    if !classify_query_intent(query).is_contradiction_check {
+        return None;
+    }
+    let ((aff_label, aff_text), (den_label, den_text)) = find_contradiction_pair(query, hits)?;
+    let full = format!(
+        "[Conflicting Claims Detected — Paired Provenance]\n\
+         - Affirmative ({aff_label}): {aff_text}\n\
+         - Contradicting/Denial ({den_label}): {den_text}"
+    );
+    Some(take_chars(&full, max_chars))
+}
+
 /// Formats the Space's most relevant [`PersonaSignal`] entries as a compact `[Compiled Living Persona]`
 /// header when `query` carries preference/persona/personal-background intent.
 #[must_use]
@@ -540,8 +569,20 @@ fn pack_recall_snippets_inner(
         return Vec::new();
     }
 
-    let mut out: Vec<PackedMemorySnippet> = Vec::with_capacity(hits.len() + 1);
+    let mut out: Vec<PackedMemorySnippet> = Vec::with_capacity(hits.len() + 2);
     let mut used_chars = 0_usize;
+
+    let contra_budget = (max_total_chars / 8).clamp(240, 800);
+    if let Some(contra_header) = format_contradiction_pair_header(query, hits, contra_budget) {
+        used_chars += contra_header.chars().count();
+        out.push(PackedMemorySnippet {
+            fact_id: "contradiction_pair".to_owned(),
+            subject: "contradiction_pair".to_owned(),
+            title: "Conflicting Claims Detected".to_owned(),
+            text: contra_header,
+            score: hits.first().map_or(1.0, |h| h.score + 0.02),
+        });
+    }
 
     if let Some(profile) = persona_profile {
         let persona_budget = (max_total_chars / 7).clamp(400, 1_800);
@@ -798,5 +839,65 @@ mod tests {
             expanded.contains("$400,000"),
             "expanded parent window must prepend triggering user: turn, got: {expanded}"
         );
+    }
+
+    #[test]
+    fn contradiction_pair_header_surfaces_both_affirmative_and_denial_provenance() {
+        use crate::types::{AuthorityTier, FactRecord, FactStatus};
+
+        let make_hit = |id: &str, title: &str, value: &str| RecallHit {
+            fact: FactRecord {
+                id: id.to_owned(),
+                space: "s1".to_owned(),
+                subject: "sess".to_owned(),
+                attribute: "session".to_owned(),
+                title: title.to_owned(),
+                value: value.to_owned(),
+                category: "session".to_owned(),
+                authority: AuthorityTier::Owner,
+                source: "user".to_owned(),
+                evidence: None,
+                slot_key: format!("s1:{id}"),
+                entity_id: "ent:user".to_owned(),
+                claim_id: format!("claim:{id}"),
+                status: FactStatus::Active,
+                superseded_by: None,
+                pinned: false,
+                valid_from: 100,
+                valid_until: None,
+                created_at: 100,
+                updated_at: 100,
+                last_recalled_at: None,
+                tags: Vec::new(),
+            },
+            score: 0.9,
+            lexical_score: 0.9,
+            graph_activation: 0.0,
+            embedding_score: None,
+            retrievability: Some(1.0),
+            health: "solid".to_owned(),
+        };
+
+        let hits = vec![
+            make_hit(
+                "f1",
+                "Session 1",
+                "user: I set up OPENWEATHER_API_KEY as my API key in .env.",
+            ),
+            make_hit(
+                "f2",
+                "Session 2",
+                "user: I have never obtained an API key for this project.",
+            ),
+        ];
+        let hdr = format_contradiction_pair_header(
+            "Have I obtained an API key for this project?",
+            &hits,
+            800,
+        )
+        .expect("should emit paired contradiction header");
+        assert!(hdr.contains("Conflicting Claims Detected"));
+        assert!(hdr.contains("OPENWEATHER_API_KEY"));
+        assert!(hdr.contains("never obtained"));
     }
 }

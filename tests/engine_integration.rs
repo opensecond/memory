@@ -2089,3 +2089,112 @@ fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
         "surviving facts must remain intact after scrubbing f_orchid: {after_live:?}"
     );
 }
+
+#[test]
+fn bounded_step2_verifier_surfaces_paired_contradiction_respects_space_and_forget() {
+    use opensecond_memory::pipeline::{MemoryPipeline, format_contradiction_pair_header};
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let _aff = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("s1".to_owned()),
+                title: Some("[2025-02-01] API setup".to_owned()),
+                value: "user: I configured OPENWEATHER_API_KEY as my API key in .env for the weather widget.".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let den = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("s2".to_owned()),
+                title: Some("[2025-02-05] Clarify".to_owned()),
+                value: "user: Actually I have never obtained an API key for this project."
+                    .to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 100,
+        )
+        .unwrap();
+    // Cross-tenant Space denial must NEVER leak into personal.
+    let _other = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("tenant_b".to_owned()),
+                subject: Some("sb1".to_owned()),
+                title: Some("[2025-02-06] Tenant B".to_owned()),
+                value: "user: Tenant B has never obtained an API key SECRET_LEAK_XYZ.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 200,
+        )
+        .unwrap();
+
+    let resp = engine
+        .recall_at(
+            RecallRequest {
+                space: Some("personal".to_owned()),
+                query: "Have I obtained an API key for this project?".to_owned(),
+                limit: Some(10),
+                ..Default::default()
+            },
+            DAY0 + 300,
+            None,
+        )
+        .unwrap();
+
+    assert!(
+        resp.hits
+            .iter()
+            .all(|h| !h.fact.value.contains("SECRET_LEAK_XYZ")),
+        "Step-2 verifier must strictly respect Space isolation"
+    );
+    let hdr = format_contradiction_pair_header(
+        "Have I obtained an API key for this project?",
+        &resp.hits,
+        800,
+    )
+    .expect("must detect paired affirmative + denial claims");
+    assert!(hdr.contains("OPENWEATHER_API_KEY"));
+    assert!(hdr.contains("never obtained"));
+
+    // Forgetting the denial removes the contradiction pair immediately.
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: Some("personal".to_owned()),
+                fact_id: den.fact.id,
+                reason: Some("retract denial".to_owned()),
+            },
+            DAY0 + 400,
+        )
+        .unwrap();
+    let after = engine
+        .recall_at(
+            RecallRequest {
+                space: Some("personal".to_owned()),
+                query: "Have I obtained an API key for this project?".to_owned(),
+                limit: Some(10),
+                ..Default::default()
+            },
+            DAY0 + 500,
+            None,
+        )
+        .unwrap();
+    assert!(
+        format_contradiction_pair_header(
+            "Have I obtained an API key for this project?",
+            &after.hits,
+            800
+        )
+        .is_none(),
+        "forgotten denial must not resurface in contradiction header"
+    );
+}
