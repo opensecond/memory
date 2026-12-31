@@ -84,7 +84,7 @@
   .kpi-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 10px; }
   .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
-  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
   .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
   .card-title { font-weight: 600; font-size: 13.5px; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .empty { color: var(--text-dim); font-size: 13px; padding: 14px 0; text-align: center; }
@@ -138,8 +138,8 @@
   .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
   .filter-row input, .filter-row select { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 10px; outline: none; }
   /* Pipeline Mode Pills */
-  .mode-group { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
-  .mode-btn { border: none; background: transparent; color: var(--text-dim); padding: 4px 9px; font-size: 11px; font-family: var(--font-mono); cursor: pointer; text-transform: uppercase; }
+  .mode-group { display: inline-flex; flex-shrink: 0; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .mode-btn { border: none; background: transparent; color: var(--text-dim); padding: 4px 8px; font-size: 11px; font-family: var(--font-mono); cursor: pointer; text-transform: uppercase; white-space: nowrap; }
   .mode-btn.active.active-mode { background: var(--emerald-soft); color: #34d399; font-weight: 600; }
   .mode-btn.active.shadow-mode { background: var(--amber-soft); color: #fbbf24; font-weight: 600; }
   .mode-btn.active.off-mode { background: var(--rose-soft); color: #fb7185; font-weight: 600; }
@@ -720,14 +720,14 @@
 
     function stepPhysics() {
       if (state.graphPaused || simNodes.length === 0) return;
-      const kRepel = 2600;
+      const kRepel = 5200;
       const kSpring = 0.015;
-      const restLen = 115;
+      const restLen = 135;
       for (let i = 0; i < simNodes.length; i++) {
         const a = simNodes[i];
         // gentle gravity toward cluster center
-        a.vx -= a.x * 0.0025;
-        a.vy -= a.y * 0.0025;
+        a.vx -= a.x * 0.0018;
+        a.vy -= a.y * 0.0018;
         for (let j = i + 1; j < simNodes.length; j++) {
           const b = simNodes[j];
           let dx = b.x - a.x, dy = b.y - a.y;
@@ -824,7 +824,8 @@
           ctx.stroke();
         }
         if (isSel || isHov || n.r >= 10 || graphSim.zoom >= 0.85) {
-          const label = d.title.length > 34 ? d.title.slice(0, 33) + '…' : d.title;
+          const maxLen = (isSel || isHov) ? 42 : 26;
+          const label = d.title.length > maxLen ? d.title.slice(0, maxLen - 1) + '…' : d.title;
           ctx.font = (isSel || isHov ? '600 11.5px ' : '500 10.5px ') + 'Inter, system-ui, sans-serif';
           ctx.fillStyle = isSel || isHov ? '#ffffff' : '#cbd5e1';
           ctx.textAlign = 'center';
@@ -1295,8 +1296,8 @@
         <div class="card-title"><span>${esc(title)}</span><span class="tag">${items.length}</span></div>
         <div class="item-list">
           ${items.map((it) => `
-            <div class="item" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
-              <div>
+            <div class="item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+              <div style="min-width:0;flex:1">
                 <div class="item-title" style="font-family:var(--font-mono);font-size:12.5px">${esc(it.id)}</div>
                 <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${esc(it.description)}</div>
               </div>
