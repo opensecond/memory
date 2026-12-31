@@ -41,7 +41,11 @@ pub fn normalize_space(raw: &str) -> Result<String, MemoryError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessPolicy {
     allowed_spaces: Option<BTreeSet<String>>,
+    allowed_write_spaces: Option<BTreeSet<String>>,
+    read_all_wildcard: bool,
+    multi_space_read: bool,
     default_space: String,
+    write_space: String,
     readonly: bool,
 }
 
@@ -50,7 +54,11 @@ impl AccessPolicy {
     pub fn unrestricted(readonly: bool) -> Self {
         Self {
             allowed_spaces: None,
+            allowed_write_spaces: None,
+            read_all_wildcard: false,
+            multi_space_read: false,
             default_space: DEFAULT_SPACE.to_owned(),
+            write_space: DEFAULT_SPACE.to_owned(),
             readonly,
         }
     }
@@ -65,21 +73,109 @@ impl AccessPolicy {
     ///
     /// Returns [`MemoryError::InvalidSpace`] if any allowlisted Space name is invalid.
     pub fn from_flags(spaces: &[String], readonly: bool) -> Result<Self, MemoryError> {
-        if spaces.is_empty() {
-            return Ok(Self::unrestricted(readonly));
-        }
-        let mut allowed = BTreeSet::new();
-        let mut first = None;
+        Self::from_extended_flags(spaces, &[], None, readonly)
+    }
+
+    /// Builds a policy supporting cross-project `--read-spaces` and `--write-space` routing
+    /// alongside legacy `--space` allowlists and `--readonly`.
+    ///
+    /// - Passing `read_spaces = ["*"]` enables multi-Space recall across all Spaces in the
+    ///   database (or across `--space` when `--space` is also restricting the allowlist).
+    /// - Spaces added *only* via `read_spaces` (and not listed in `spaces` or `write_space`)
+    ///   are readable when `spaces` is set, while writes remain restricted to `spaces` ∪
+    ///   `{write_space}`.
+    /// - When `read_spaces` is empty, single-Space legacy behavior is preserved identically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidSpace`] if any Space identifier is invalid.
+    pub fn from_extended_flags(
+        spaces: &[String],
+        read_spaces: &[String],
+        write_space: Option<&str>,
+        readonly: bool,
+    ) -> Result<Self, MemoryError> {
+        let mut base_spaces = BTreeSet::new();
+        let mut first_base = None;
         for raw in spaces {
-            let norm = normalize_space(raw)?;
-            if first.is_none() {
-                first = Some(norm.clone());
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
             }
-            allowed.insert(norm);
+            let norm = normalize_space(trimmed)?;
+            if first_base.is_none() {
+                first_base = Some(norm.clone());
+            }
+            base_spaces.insert(norm);
         }
+
+        let explicit_write = write_space
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_space)
+            .transpose()?;
+
+        let mut read_all_wildcard = false;
+        let mut extra_read = BTreeSet::new();
+        let mut first_read = None;
+        for raw in read_spaces {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "*" {
+                read_all_wildcard = true;
+                continue;
+            }
+            let norm = normalize_space(trimmed)?;
+            if first_read.is_none() {
+                first_read = Some(norm.clone());
+            }
+            extra_read.insert(norm);
+        }
+
+        let multi_space_read = read_all_wildcard || !extra_read.is_empty();
+
+        let default_write = explicit_write
+            .clone()
+            .or_else(|| first_base.clone())
+            .or_else(|| first_read.clone())
+            .unwrap_or_else(|| DEFAULT_SPACE.to_owned());
+
+        let default_space = first_base
+            .or_else(|| explicit_write.clone())
+            .or(first_read)
+            .unwrap_or_else(|| DEFAULT_SPACE.to_owned());
+
+        let allowed_spaces =
+            if base_spaces.is_empty() && (read_all_wildcard || extra_read.is_empty()) {
+                None
+            } else {
+                let mut merged = base_spaces.clone();
+                merged.extend(extra_read);
+                if let Some(ws) = &explicit_write {
+                    merged.insert(ws.clone());
+                }
+                Some(merged)
+            };
+
+        let allowed_write_spaces = if base_spaces.is_empty() {
+            None
+        } else {
+            let mut writable = base_spaces;
+            if let Some(ws) = &explicit_write {
+                writable.insert(ws.clone());
+            }
+            Some(writable)
+        };
+
         Ok(Self {
-            allowed_spaces: Some(allowed),
-            default_space: first.unwrap_or_else(|| DEFAULT_SPACE.to_owned()),
+            allowed_spaces,
+            allowed_write_spaces,
+            read_all_wildcard,
+            multi_space_read,
+            default_space,
+            write_space: default_write,
             readonly,
         })
     }
@@ -89,14 +185,36 @@ impl AccessPolicy {
         self.readonly
     }
 
+    /// Returns `true` when omitted-Space recall should fan out across multiple readable Spaces.
+    pub const fn is_multi_space_read(&self) -> bool {
+        self.multi_space_read
+    }
+
+    /// Returns `true` when `--read-spaces '*'` wildcard read mode is active.
+    pub const fn is_read_wildcard(&self) -> bool {
+        self.read_all_wildcard
+    }
+
     /// Returns the default Space used when a request omits `space`.
     pub fn default_space(&self) -> &str {
         &self.default_space
     }
 
+    /// Returns the default target Space for write operations when `space` is omitted.
+    pub fn write_space(&self) -> &str {
+        &self.write_space
+    }
+
     /// Returns the sorted allowlist when restricted, or `None` when unrestricted.
     pub fn allowed_spaces(&self) -> Option<Vec<String>> {
         self.allowed_spaces
+            .as_ref()
+            .map(|set| set.iter().cloned().collect())
+    }
+
+    /// Returns the sorted writable Space allowlist when restricted, or `None` when unrestricted.
+    pub fn allowed_write_spaces(&self) -> Option<Vec<String>> {
+        self.allowed_write_spaces
             .as_ref()
             .map(|set| set.iter().cloned().collect())
     }
@@ -113,7 +231,7 @@ impl AccessPolicy {
         Ok(())
     }
 
-    /// Normalizes, defaults, and checks `requested` against the allowlist.
+    /// Normalizes, defaults, and checks `requested` against the readable Space allowlist.
     ///
     /// # Errors
     ///
@@ -132,6 +250,83 @@ impl AccessPolicy {
             });
         }
         Ok(space)
+    }
+
+    /// Normalizes, defaults to [`Self::write_space`], and enforces both `--readonly` and
+    /// writable Space allowlists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::ReadOnly`], [`MemoryError::InvalidSpace`], or
+    /// [`MemoryError::SpaceForbidden`].
+    pub fn resolve_write_space(&self, requested: Option<&str>) -> Result<String, MemoryError> {
+        self.check_write()?;
+        let space = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => normalize_space(raw)?,
+            None => self.write_space.clone(),
+        };
+        if let Some(allowed) = &self.allowed_write_spaces
+            && !allowed.contains(&space)
+        {
+            return Err(MemoryError::SpaceForbidden {
+                requested: space,
+                allowed: allowed.iter().cloned().collect(),
+            });
+        }
+        Ok(space)
+    }
+
+    /// Resolves the ordered list of Spaces to search for a recall request.
+    ///
+    /// - Explicit `requested_spaces` (or `requested_space = Some("*")`) fans out across all
+    ///   listed/permitted Spaces.
+    /// - Explicit `requested_space = Some(s)` searches only `[s]`.
+    /// - Omitting both fans out across all permitted readable Spaces when `--read-spaces` is
+    ///   configured, or defaults to `[default_space]` for legacy single-Space compatibility.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidSpace`] or [`MemoryError::SpaceForbidden`].
+    pub fn resolve_read_spaces(
+        &self,
+        requested_space: Option<&str>,
+        requested_spaces: &[String],
+        db_spaces: Vec<String>,
+    ) -> Result<Vec<String>, MemoryError> {
+        let trimmed_single = requested_space.map(str::trim).filter(|s| !s.is_empty());
+        let has_wildcard =
+            trimmed_single == Some("*") || requested_spaces.iter().any(|s| s.trim() == "*");
+
+        if has_wildcard {
+            return Ok(self.filter_visible_spaces(db_spaces));
+        }
+
+        if !requested_spaces.is_empty() {
+            let mut out = Vec::new();
+            let mut seen = BTreeSet::new();
+            for raw in requested_spaces {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let resolved = self.resolve_space(Some(raw))?;
+                if seen.insert(resolved.clone()) {
+                    out.push(resolved);
+                }
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+
+        if let Some(single) = trimmed_single {
+            return Ok(vec![self.resolve_space(Some(single))?]);
+        }
+
+        if self.multi_space_read {
+            return Ok(self.filter_visible_spaces(db_spaces));
+        }
+
+        Ok(vec![self.resolve_space(None)?])
     }
 
     /// Verifies that `space_a` may read/link `space_b` using `opensecond_scope::ScopeTree`.

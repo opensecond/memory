@@ -21,7 +21,7 @@ pub enum SetupClient {
 }
 
 /// Options customizing generated MCP configuration snippets.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SetupOptions {
     /// Binary path or command name (defaults to `"opensecond-memory"`).
     pub binary: String,
@@ -31,12 +31,22 @@ pub struct SetupOptions {
     pub db: Option<String>,
     /// Optional allowlisted Spaces (`--space`).
     pub spaces: Vec<String>,
+    /// Optional cross-project readable Spaces (`--read-spaces`).
+    pub read_spaces: Vec<String>,
+    /// Optional default write Space (`--write-space`).
+    pub write_space: Option<String>,
     /// Whether to enforce `--readonly`.
     pub readonly: bool,
     /// Optional local HTTP embedding endpoint (`--embed-url`).
     pub embed_url: Option<String>,
+    /// Optional local HTTP Stage-2 reranker endpoint (`--rerank-url`).
+    pub rerank_url: Option<String>,
+    /// Optional pipeline preset (`default` or `sota`).
+    pub pipeline: Option<String>,
     /// Optional Streamable HTTP server URL (generates HTTP transport snippet instead of stdio).
     pub http_url: Option<String>,
+    /// When true on supported clients (e.g. Claude Code), include lifecycle hooks config.
+    pub hooks: bool,
 }
 
 /// Rendered configuration snippet and human-readable target-file hint.
@@ -62,12 +72,31 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
             args.push(trimmed.to_owned());
         }
     }
+    for sp in &opts.read_spaces {
+        let trimmed = sp.trim();
+        if !trimmed.is_empty() {
+            args.push("--read-spaces".to_owned());
+            args.push(trimmed.to_owned());
+        }
+    }
+    if let Some(ws) = opts.write_space.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--write-space".to_owned());
+        args.push(ws.trim().to_owned());
+    }
     if opts.readonly {
         args.push("--readonly".to_owned());
     }
     if let Some(url) = opts.embed_url.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--embed-url".to_owned());
         args.push(url.trim().to_owned());
+    }
+    if let Some(url) = opts.rerank_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--rerank-url".to_owned());
+        args.push(url.trim().to_owned());
+    }
+    if let Some(p) = opts.pipeline.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.push("--pipeline".to_owned());
+        args.push(p.trim().to_owned());
     }
     args
 }
@@ -126,7 +155,32 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                     })
                 },
             );
-            let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
+            let doc = if opts.hooks {
+                let hook_bin = if opts.binary.trim().is_empty() {
+                    "opensecond-memory"
+                } else {
+                    opts.binary.trim()
+                };
+                json!({
+                    "mcpServers": { "opensecond-memory": entry },
+                    "hooks": {
+                        "SessionStart": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": format!("{hook_bin} hook session-start --format claude")
+                            }]
+                        }],
+                        "UserPromptSubmit": [{
+                            "hooks": [{
+                                "type": "command",
+                                "command": format!("{hook_bin} hook user-prompt --format claude")
+                            }]
+                        }]
+                    }
+                })
+            } else {
+                json!({ "mcpServers": { "opensecond-memory": entry } })
+            };
             let cli_hint = if let Some(url) = http_url {
                 format!("Or run: claude mcp add --transport http opensecond-memory {url}")
             } else {
@@ -245,12 +299,9 @@ mod tests {
     fn setup_snippets_include_space_and_readonly() {
         let opts = SetupOptions {
             binary: "opensecond-memory".to_owned(),
-            npx: false,
-            db: None,
             spaces: vec!["personal".to_owned(), "repo:demo".to_owned()],
             readonly: true,
-            embed_url: None,
-            http_url: None,
+            ..SetupOptions::default()
         };
         for client in [
             SetupClient::T3code,
@@ -279,11 +330,8 @@ mod tests {
         let opts = SetupOptions {
             binary: "opensecond-memory".to_owned(),
             npx: true,
-            db: None,
             spaces: vec!["personal".to_owned()],
-            readonly: false,
-            embed_url: None,
-            http_url: None,
+            ..SetupOptions::default()
         };
         let expected_args = json!(["-y", "@opensecond/memory", "mcp", "--space", "personal"]);
         for client in [

@@ -66,11 +66,7 @@ fn extract_query_terms(query: &str) -> Vec<String> {
 /// sessions so dense embeddings and lexical search locate isolated turns without diluting or
 /// truncating facts buried deep in a conversation.
 #[must_use]
-pub fn split_turn_chunks(
-    text: &str,
-    max_chunk_chars: usize,
-    overlap_lines: usize,
-) -> Vec<String> {
+pub fn split_turn_chunks(text: &str, max_chunk_chars: usize, overlap_lines: usize) -> Vec<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -216,12 +212,8 @@ pub fn extract_focused_passage(query: &str, value: &str, max_chars: usize) -> St
         return first_text;
     }
 
-    let (w2_start, w2_end, w2_score) = best_line_window(
-        &lines,
-        &line_scores,
-        remaining,
-        Some((w1_start, w1_end)),
-    );
+    let (w2_start, w2_end, w2_score) =
+        best_line_window(&lines, &line_scores, remaining, Some((w1_start, w1_end)));
     if w2_score <= 0.0 {
         // Expand single window to fill full `max_chars` cleanly.
         let (full_s, full_e, _) = best_line_window(&lines, &line_scores, max_chars, None);
@@ -444,7 +436,14 @@ pub fn pack_recall_snippets(
     max_total_chars: usize,
     per_hit_cap: usize,
 ) -> Vec<PackedMemorySnippet> {
-    pack_recall_snippets_inner(query, hits, persona_profile, false, max_total_chars, per_hit_cap)
+    pack_recall_snippets_inner(
+        query,
+        hits,
+        persona_profile,
+        false,
+        max_total_chars,
+        per_hit_cap,
+    )
 }
 
 /// Variant of [`pack_recall_snippets`] that preserves the caller's pre-ranked `persona_profile`
@@ -458,7 +457,14 @@ pub fn pack_recall_snippets_ranked(
     max_total_chars: usize,
     per_hit_cap: usize,
 ) -> Vec<PackedMemorySnippet> {
-    pack_recall_snippets_inner(query, hits, ranked_persona, true, max_total_chars, per_hit_cap)
+    pack_recall_snippets_inner(
+        query,
+        hits,
+        ranked_persona,
+        true,
+        max_total_chars,
+        per_hit_cap,
+    )
 }
 
 fn format_persona_header_ordered(profile: &[PersonaSignal], max_chars: usize) -> Option<String> {
@@ -533,7 +539,10 @@ fn pack_recall_snippets_inner(
         }
         // Guarantee later hits still receive fair room instead of letting hit #0 consume everything.
         let hits_left = hits.len().saturating_sub(idx);
-        let dynamic_cap = (rem / hits_left.max(1)).max(600).min(effective_cap).min(rem);
+        let dynamic_cap = (rem / hits_left.max(1))
+            .max(600)
+            .min(effective_cap)
+            .min(rem);
         let focused = extract_focused_passage(query, &hit.fact.value, dynamic_cap);
         used_chars += focused.chars().count();
         out.push(PackedMemorySnippet {
@@ -651,7 +660,8 @@ mod tests {
             ));
         }
         lines.push(
-            "user: I bought my Bianchi road bike on March 14, 2024 for $1,450 in Lisbon.".to_owned(),
+            "user: I bought my Bianchi road bike on March 14, 2024 for $1,450 in Lisbon."
+                .to_owned(),
         );
         for i in 80..120 {
             lines.push(format!(

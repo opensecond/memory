@@ -8,6 +8,10 @@ pub mod cognition;
 pub mod embed;
 pub mod error;
 #[cfg(feature = "sqlite")]
+pub mod hooks;
+#[cfg(feature = "sqlite")]
+pub mod ingest_ops;
+#[cfg(feature = "sqlite")]
 pub mod mcp;
 pub mod mnemonic;
 pub mod pipeline;

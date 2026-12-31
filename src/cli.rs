@@ -1,15 +1,24 @@
 //! Command-line interface definitions and execution handlers for `opensecond-memory`.
 
+use std::io::Read as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::sync::Mutex;
 
 use crate::embed::EmbedConfig;
 use crate::error::MemoryError;
+use crate::hooks::{
+    HookFormat, HookStdinPayload, derive_project_space, format_hook_output, run_session_end,
+    run_session_start, run_user_prompt,
+};
 use crate::mcp::McpServer;
+use crate::pipeline::MemoryPipeline;
+use crate::pipeline::abstention::ThresholdAbstentionGate;
+use crate::pipeline::extractor::ExtractorConfig;
+use crate::pipeline::rerank::RerankConfig;
 use crate::schema::default_db_path;
 use crate::setup::{SetupClient, SetupOptions, render_setup};
 use crate::space::AccessPolicy;
@@ -17,8 +26,30 @@ use crate::store::{MemoryEngine, now_unix_secs};
 use crate::transport::http::{HealthInfo, serve_http};
 use crate::transport::stdio::serve_stdio;
 use crate::types::{
-    AuthorityTier, GraphLinkRequest, LogLessonRequest, RecallRequest, RememberRequest,
+    AuthorityTier, GraphLinkRequest, IngestRequest, LogLessonRequest, RecallRequest,
+    RememberRequest,
 };
+
+/// Selectable `MemoryPipeline` preset for CLI/MCP runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PipelinePreset {
+    /// Lightweight default pipeline (FTS5 + optional Vector + `ConceptGraph`).
+    Default,
+    /// Full Run-10 SOTA multi-subsystem pipeline (`OkapiBM25` + `EntityGraph` + 2-hop Bridge +
+    /// Persona + Episodic + calibrated abstention gate).
+    Sota,
+}
+
+impl PipelinePreset {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Sota => "sota",
+        }
+    }
+}
 
 /// Standalone local-first AI agent memory & MCP server built on `opensecond/cognition`.
 #[derive(Debug, Parser)]
@@ -41,6 +72,24 @@ pub struct Cli {
     )]
     pub spaces: Vec<String>,
 
+    /// Cross-project Spaces searched automatically when `space` is omitted (`*` searches all
+    /// permitted Spaces).
+    #[arg(
+        long = "read-spaces",
+        global = true,
+        env = "OPENSECOND_MEMORY_READ_SPACES",
+        value_delimiter = ','
+    )]
+    pub read_spaces: Vec<String>,
+
+    /// Default Space used for write operations when `space` is omitted.
+    #[arg(
+        long = "write-space",
+        global = true,
+        env = "OPENSECOND_MEMORY_WRITE_SPACE"
+    )]
+    pub write_space: Option<String>,
+
     /// Enforce read-only mode (refuse all mutations and skip recall reinforcement).
     #[arg(long, global = true, env = "OPENSECOND_MEMORY_READONLY")]
     pub readonly: bool,
@@ -57,6 +106,31 @@ pub struct Cli {
         default_value = "nomic-embed-text"
     )]
     pub embed_model: String,
+
+    /// Optional Stage-2 HTTP cross-encoder reranker URL (`/v1/rerank`, e.g. `bge-reranker-v2-m3`).
+    #[arg(long, global = true, env = "OPENSECOND_MEMORY_RERANK_URL")]
+    pub rerank_url: Option<String>,
+
+    /// Optional reranker model name forwarded to `--rerank-url`.
+    #[arg(long, global = true, env = "OPENSECOND_MEMORY_RERANK_MODEL")]
+    pub rerank_model: Option<String>,
+
+    /// Optional write-time HTTP fact extractor URL (`/v1/chat/completions`).
+    #[arg(long, global = true, env = "OPENSECOND_MEMORY_EXTRACT_URL")]
+    pub extract_url: Option<String>,
+
+    /// Fact extractor model name when `--extract-url` is configured.
+    #[arg(
+        long,
+        global = true,
+        env = "OPENSECOND_MEMORY_EXTRACT_MODEL",
+        default_value = "qwen2.5-3b-instruct"
+    )]
+    pub extract_model: String,
+
+    /// Retrieval pipeline preset (`default` or `sota`; defaults to `sota` when `--rerank-url` is set).
+    #[arg(long, global = true, env = "OPENSECOND_MEMORY_PIPELINE", value_enum)]
+    pub pipeline: Option<PipelinePreset>,
 
     /// Command to execute.
     #[command(subcommand)]
@@ -90,8 +164,17 @@ pub enum Commands {
     /// Manage trial and standing lessons/corrections.
     Lessons(LessonsArgs),
 
-    /// Inspect health stats, revision history, conflicts, or record an FSRS-5 review.
+    /// Inspect health stats, pipeline manifest, revision history, conflicts, or record an FSRS-5 review.
     Stats(StatsArgs),
+
+    /// Distill raw conversation/session text into atomic facts & traits with write-gate deduplication.
+    Ingest(IngestArgs),
+
+    /// Idempotently import Markdown memory/context files or directories into a Space.
+    Import(ImportArgs),
+
+    /// Fast lifecycle hooks (`session-start`, `user-prompt`, `session-end`) for coding agents.
+    Hook(HookArgs),
 
     /// Print a ready-to-paste MCP configuration snippet for a coding client.
     Setup(SetupArgs),
@@ -165,6 +248,14 @@ pub struct RememberArgs {
 pub struct RecallArgs {
     /// Query text to search for.
     pub query: String,
+
+    /// Explicit list of Spaces to search across (`*` searches all permitted Spaces).
+    #[arg(long = "spaces", value_delimiter = ',')]
+    pub spaces: Vec<String>,
+
+    /// Optional active project Space given a gentle relevance boost during cross-Space recall.
+    #[arg(long)]
+    pub active_space: Option<String>,
 
     /// Maximum hits to return.
     #[arg(long, default_value_t = 10)]
@@ -328,6 +419,7 @@ pub enum LessonsAction {
 
 /// Arguments for `stats`.
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct StatsArgs {
     /// Show recent belief-revision history entries.
     #[arg(long)]
@@ -345,9 +437,105 @@ pub struct StatsArgs {
     #[arg(long, default_value = "good")]
     pub outcome: String,
 
+    /// Show active `MemoryPipeline` stages, rollout modes, and configured endpoints.
+    #[arg(long)]
+    pub manifest: bool,
+
     /// Emit JSON output.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments for `ingest`.
+#[derive(Debug, Args)]
+pub struct IngestArgs {
+    /// Raw text to distill (reads stdin when omitted).
+    #[arg(allow_hyphen_values = true)]
+    pub text: Option<String>,
+
+    /// Optional provenance source label.
+    #[arg(long, default_value = "cli:ingest")]
+    pub source: String,
+
+    /// Optional session date anchor (e.g. `2026-12-31`).
+    #[arg(long)]
+    pub session_date: Option<String>,
+
+    /// Optional category override for deterministic fallback extraction.
+    #[arg(long)]
+    pub category: Option<String>,
+
+    /// Evaluate extraction and write-gate without writing to SQLite.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Emit JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `import`.
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// Markdown file or directory to import idempotently.
+    pub path: PathBuf,
+
+    /// Preview extracted sections and write-gate decisions without mutating SQLite.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Emit JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `hook`.
+#[derive(Debug, Args)]
+pub struct HookArgs {
+    /// Lifecycle hook event to run.
+    #[command(subcommand)]
+    pub event: HookEvent,
+}
+
+/// Lifecycle hook subcommands.
+#[derive(Debug, Subcommand)]
+pub enum HookEvent {
+    /// Emit a compact token-budgeted cross-Space profile + standing lessons block.
+    SessionStart {
+        /// Optional active project Space (derived from stdin `cwd` if omitted).
+        #[arg(long)]
+        active_space: Option<String>,
+        /// Approximate token budget (`chars / 4`).
+        #[arg(long, default_value_t = 600)]
+        max_tokens: usize,
+        /// Output format (`text`, `json`, `claude`).
+        #[arg(long, value_enum, default_value_t = HookFormat::Text)]
+        format: HookFormat,
+    },
+    /// Fast intent-gated cross-Space recall on user prompts (`< 2ms` skip on trivial inputs).
+    UserPrompt {
+        /// Prompt text (reads stdin JSON/text when omitted).
+        #[arg(long)]
+        query: Option<String>,
+        /// Optional active project Space (derived from stdin `cwd` if omitted).
+        #[arg(long)]
+        active_space: Option<String>,
+        /// Maximum hits to inject.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Output format (`text`, `json`, `claude`).
+        #[arg(long, value_enum, default_value_t = HookFormat::Text)]
+        format: HookFormat,
+    },
+    /// Distill durable decisions, preferences, and traits at session end / pre-compact.
+    SessionEnd {
+        /// Transcript or summary text (reads stdin JSON/text when omitted).
+        #[arg(long)]
+        text: Option<String>,
+        /// Output format (`text`, `json`, `claude`).
+        #[arg(long, value_enum, default_value_t = HookFormat::Text)]
+        format: HookFormat,
+    },
 }
 
 /// Arguments for `setup`.
@@ -368,6 +556,10 @@ pub struct SetupArgs {
     /// Emit Streamable HTTP config targeting this URL instead of stdio.
     #[arg(long)]
     pub http: Option<String>,
+
+    /// Include lifecycle hooks configuration where supported (e.g. Claude Code).
+    #[arg(long)]
+    pub hooks: bool,
 }
 
 /// Executes the parsed CLI command.
@@ -385,9 +577,14 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 npx: args.npx,
                 db: cli.db.map(|p| p.display().to_string()),
                 spaces: cli.spaces,
+                read_spaces: cli.read_spaces,
+                write_space: cli.write_space,
                 readonly: cli.readonly,
                 embed_url: cli.embed_url,
+                rerank_url: cli.rerank_url,
+                pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
                 http_url: args.http,
+                hooks: args.hooks,
             },
         );
         println!("{}", out.snippet);
@@ -396,7 +593,12 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
     }
 
     let db_path = cli.db.unwrap_or_else(default_db_path);
-    let policy = AccessPolicy::from_flags(&cli.spaces, cli.readonly)?;
+    let policy = AccessPolicy::from_extended_flags(
+        &cli.spaces,
+        &cli.read_spaces,
+        cli.write_space.as_deref(),
+        cli.readonly,
+    )?;
     let embed_cfg = cli
         .embed_url
         .map(|u| u.trim().to_owned())
@@ -406,8 +608,46 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             model: cli.embed_model,
             api_key: std::env::var("OPENSECOND_MEMORY_EMBED_API_KEY").ok(),
         });
+    let rerank_cfg = cli
+        .rerank_url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+        .map(|url| {
+            let mut cfg = RerankConfig::new(url, cli.rerank_model);
+            cfg.api_key = std::env::var("OPENSECOND_MEMORY_RERANK_API_KEY").ok();
+            cfg
+        });
+    let extract_cfg = cli
+        .extract_url
+        .map(|u| u.trim().to_owned())
+        .filter(|u| !u.is_empty())
+        .map(|url| {
+            let mut cfg = ExtractorConfig::new(url, cli.extract_model);
+            cfg.api_key = std::env::var("OPENSECOND_MEMORY_EXTRACT_API_KEY").ok();
+            cfg
+        });
+    let preset = cli.pipeline.unwrap_or(if rerank_cfg.is_some() {
+        PipelinePreset::Sota
+    } else {
+        PipelinePreset::Default
+    });
 
     let mut engine = MemoryEngine::open(&db_path, policy, embed_cfg)?;
+    if preset == PipelinePreset::Sota {
+        let pipeline = if rerank_cfg.is_some() {
+            MemoryPipeline::multi_subsystem()
+                .with_abstention_gate(Arc::new(ThresholdAbstentionGate::for_cross_encoder()))
+        } else {
+            MemoryPipeline::multi_subsystem_with_abstention()
+        };
+        engine = engine.with_pipeline(pipeline);
+    }
+    if let Some(rcfg) = rerank_cfg {
+        engine = engine.with_http_reranker(rcfg)?;
+    }
+    if let Some(ecfg) = extract_cfg {
+        engine = engine.with_http_extractor(ecfg)?;
+    }
     let now = now_unix_secs();
 
     match cli.command {
@@ -463,6 +703,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             let resp = engine
                 .recall(RecallRequest {
                     space: None,
+                    spaces: args.spaces,
+                    active_space: args.active_space,
                     query: args.query,
                     limit: Some(args.limit),
                     include_superseded: args.include_superseded,
@@ -472,6 +714,13 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 .await?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else if resp.abstained {
+                println!(
+                    "Abstained ({}).",
+                    resp.abstained_reason
+                        .as_deref()
+                        .unwrap_or("insufficient evidence")
+                );
             } else if resp.hits.is_empty() {
                 println!("No matches in space '{}'.", resp.space);
             } else {
@@ -480,8 +729,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                         .retrievability
                         .map_or_else(|| "-".to_owned(), |r| format!("{:.0}%", r * 100.0));
                     println!(
-                        "{:.3}  [{}] (R={r_pct}, graph={:.2}) {} — {}",
+                        "{:.3}  [{} | {}] (R={r_pct}, graph={:.2}) {} — {}",
                         hit.score,
+                        hit.fact.space,
                         hit.fact.id,
                         hit.graph_activation,
                         hit.fact.title,
@@ -657,7 +907,63 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         },
         Commands::Stats(args) => {
-            if let Some(item_id) = args.review {
+            if args.manifest {
+                let manifest = engine.pipeline_manifest();
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "default_space": engine.policy().default_space(),
+                            "write_space": engine.policy().write_space(),
+                            "multi_space_read": engine.policy().is_multi_space_read(),
+                            "embeddings_enabled": engine.has_embeddings(),
+                            "reranker_enabled": engine.has_http_reranker(),
+                            "extractor_enabled": engine.has_http_extractor(),
+                            "manifest": manifest,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "MemoryPipeline (write_space={}, multi_space_read={}, embed={}, rerank={}, extract={})",
+                        engine.policy().write_space(),
+                        engine.policy().is_multi_space_read(),
+                        engine.has_embeddings(),
+                        engine.has_http_reranker(),
+                        engine.has_http_extractor(),
+                    );
+                    println!(
+                        "  ingest: {}",
+                        manifest
+                            .ingest_stages
+                            .iter()
+                            .map(|s| format!("{}[{:?}]", s.id, s.mode))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    println!(
+                        "  primary: {}",
+                        manifest
+                            .primary_retrievers
+                            .iter()
+                            .map(|s| format!("{}[{:?}]", s.id, s.mode))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    println!(
+                        "  expansion: {}",
+                        manifest
+                            .expansion_retrievers
+                            .iter()
+                            .map(|s| format!("{}[{:?}]", s.id, s.mode))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    println!(
+                        "  fusion={}  reranker={}  abstention={}",
+                        manifest.fusion.id, manifest.reranker.id, manifest.abstention_gate.id
+                    );
+                }
+            } else if let Some(item_id) = args.review {
                 let rec = engine.review_item_at(None, &item_id, &args.outcome, None, now)?;
                 if args.json {
                     println!("{}", serde_json::to_string_pretty(&rec)?);
@@ -729,7 +1035,146 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 }
             }
         }
+        Commands::Ingest(args) => {
+            let text = match args.text {
+                Some(t) => t,
+                None => read_stdin_to_string()?,
+            };
+            let extractor = engine.http_extractor().cloned();
+            let receipt = engine
+                .ingest_text(
+                    IngestRequest {
+                        space: None,
+                        text,
+                        source: Some(args.source),
+                        session_date: args.session_date,
+                        category: args.category,
+                        authority: None,
+                        dry_run: args.dry_run,
+                    },
+                    extractor.as_ref(),
+                )
+                .await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            } else {
+                println!(
+                    "Ingested into '{}' (extractor={}, dry_run={}): extracted={} stored={} skipped_noop={}",
+                    receipt.space,
+                    receipt.used_extractor,
+                    receipt.dry_run,
+                    receipt.extracted,
+                    receipt.stored,
+                    receipt.skipped_noop
+                );
+            }
+        }
+        Commands::Import(args) => {
+            let receipt = engine
+                .import_markdown_path(&args.path, None, args.dry_run)
+                .await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            } else {
+                println!(
+                    "Imported into '{}' (dry_run={}): files={} skipped_files={} sections={} stored={} skipped_noop={}",
+                    receipt.space,
+                    receipt.dry_run,
+                    receipt.files_scanned,
+                    receipt.files_skipped,
+                    receipt.sections_found,
+                    receipt.stored,
+                    receipt.skipped_noop
+                );
+            }
+        }
+        Commands::Hook(args) => match args.event {
+            HookEvent::SessionStart {
+                active_space,
+                max_tokens,
+                format,
+            } => {
+                let payload = read_optional_hook_stdin();
+                let active =
+                    active_space.or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
+                let res = run_session_start(&engine, active.as_deref(), max_tokens)?;
+                let rendered = format_hook_output(&res, format);
+                if !rendered.is_empty() {
+                    println!("{rendered}");
+                }
+            }
+            HookEvent::UserPrompt {
+                query,
+                active_space,
+                limit,
+                format,
+            } => {
+                let payload = if query.is_some() {
+                    HookStdinPayload::default()
+                } else {
+                    read_optional_hook_stdin()
+                };
+                let prompt = query
+                    .or(payload.prompt)
+                    .or(payload.text)
+                    .unwrap_or_default();
+                let active =
+                    active_space.or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
+                let res = run_user_prompt(&mut engine, &prompt, active.as_deref(), limit).await?;
+                let rendered = format_hook_output(&res, format);
+                if !rendered.is_empty() {
+                    println!("{rendered}");
+                }
+            }
+            HookEvent::SessionEnd { text, format } => {
+                let payload = if text.is_some() {
+                    HookStdinPayload::default()
+                } else {
+                    read_optional_hook_stdin()
+                };
+                let body = text
+                    .or(payload.text)
+                    .or_else(|| {
+                        payload
+                            .transcript_path
+                            .as_deref()
+                            .and_then(|p| std::fs::read_to_string(p).ok())
+                    })
+                    .unwrap_or_default();
+                let extractor = engine.http_extractor().cloned();
+                let res = run_session_end(&mut engine, extractor.as_ref(), &body, None).await?;
+                let rendered = format_hook_output(&res, format);
+                if !rendered.is_empty() {
+                    println!("{rendered}");
+                }
+            }
+        },
     }
 
     Ok(())
+}
+
+fn read_stdin_to_string() -> Result<String, MemoryError> {
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf)?;
+    Ok(buf)
+}
+
+fn read_optional_hook_stdin() -> HookStdinPayload {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return HookStdinPayload::default();
+    }
+    let mut buf = String::new();
+    if std::io::stdin().read_to_string(&mut buf).is_err() {
+        return HookStdinPayload::default();
+    }
+    let trimmed = buf.trim();
+    if trimmed.is_empty() {
+        return HookStdinPayload::default();
+    }
+    serde_json::from_str::<HookStdinPayload>(trimmed).unwrap_or_else(|_| HookStdinPayload {
+        prompt: Some(trimmed.to_owned()),
+        text: Some(trimmed.to_owned()),
+        ..HookStdinPayload::default()
+    })
 }

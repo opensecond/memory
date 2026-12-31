@@ -171,4 +171,120 @@ fn cli_end_to_end_smoke_and_setup_snippets() {
             "args = [\"-y\", \"@opensecond/memory\", \"mcp\", \"--space\", \"personal\"]"
         )
     );
+
+    // Phase 1 & 3 CLI commands: stats --manifest, ingest, import, hook, setup --hooks
+    let manifest = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--pipeline",
+            "sota",
+            "--read-spaces",
+            "*",
+            "--write-space",
+            "personal",
+            "stats",
+            "--manifest",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(manifest.status.success());
+    let manifest_json: Value = serde_json::from_slice(&manifest.stdout).unwrap();
+    assert_eq!(manifest_json["multi_space_read"], true);
+    assert!(
+        manifest_json["manifest"]["expansion_retrievers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "iterative_bridge")
+    );
+
+    let ingest_out = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--space",
+            "engineering",
+            "ingest",
+            "- Decided to host local reranker on port 18996 using RTX 4070.",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(ingest_out.status.success());
+    let ingest_json: Value = serde_json::from_slice(&ingest_out.stdout).unwrap();
+    assert_eq!(ingest_json["stored"], 1);
+
+    // hook user-prompt skips trivial inputs cleanly
+    let trivial_hook = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--pipeline",
+            "sota",
+            "--read-spaces",
+            "*",
+            "hook",
+            "user-prompt",
+            "--query",
+            "ok thanks",
+            "--format",
+            "claude",
+        ])
+        .output()
+        .unwrap();
+    assert!(trivial_hook.status.success());
+    assert_eq!(String::from_utf8_lossy(&trivial_hook.stdout).trim(), "");
+
+    // hook user-prompt recalls across Spaces in Claude Code hook JSON envelope
+    let real_hook = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--pipeline",
+            "sota",
+            "--read-spaces",
+            "*",
+            "hook",
+            "user-prompt",
+            "--query",
+            "which port does the local reranker use?",
+            "--format",
+            "claude",
+        ])
+        .output()
+        .unwrap();
+    assert!(real_hook.status.success());
+    let hook_json: Value = serde_json::from_slice(&real_hook.stdout).unwrap();
+    assert_eq!(
+        hook_json["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert!(
+        hook_json["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("18996")
+    );
+
+    // setup claude --hooks includes both mcpServers and hooks
+    let claude_hooks = Command::new(BIN)
+        .args([
+            "setup",
+            "claude",
+            "--read-spaces",
+            "*",
+            "--write-space",
+            "personal",
+            "--pipeline",
+            "sota",
+            "--hooks",
+        ])
+        .output()
+        .unwrap();
+    assert!(claude_hooks.status.success());
+    let claude_hooks_json: Value = serde_json::from_slice(&claude_hooks.stdout).unwrap();
+    assert!(claude_hooks_json["hooks"]["SessionStart"].is_array());
+    assert!(claude_hooks_json["hooks"]["UserPromptSubmit"].is_array());
 }

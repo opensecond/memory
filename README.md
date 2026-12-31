@@ -245,17 +245,19 @@ opensecond-memory setup t3code --http http://127.0.0.1:8742/mcp
 
 ## MCP Tools & Resources
 
-### Tools (7)
+### Tools (9)
 
 | Tool | Description | Mutates? |
 | --- | --- | --- |
 | `memory_profile` | Synthesize a token-budgeted Markdown profile (active facts, lessons, conflicts, decaying memories). | No |
 | `memory_remember` | Store a fact with grounding, AGM belief revision, auto-supersession, optional graph links, and FSRS-5 initialization. | Yes |
-| `memory_recall` | Hybrid retrieval (FTS5 BM25 + spreading activation + FSRS-5 weighting + optional embeddings) with auto-reinforcement unless `--readonly`. | Yes (when reinforcing) |
+| `memory_recall` | Hybrid cognitive retrieval (FTS5 BM25 + Okapi BM25 + 2-hop bridge-entity & concept-graph spreading + optional embeddings + optional Stage-2 cross-encoder reranking + calibrated abstention + FSRS-5). Supports cross-project multi-Space recall (`space: "*"` or `spaces: [...]`) with optional `active_space` soft boost. | Yes (when reinforcing) |
 | `memory_forget` | Retract a fact with an auditable tombstone entry in revision history and purge active index/graph/retention rows. | Yes |
 | `memory_graph` | Actions: `inspect`, `link`, `unlink`, `upsert` on Space-partitioned concepts and weighted edges (`requires`, `solves`, `contrasts_with`, `part_of`, `extends`). | `link`/`unlink`/`upsert` |
 | `memory_lesson` | Actions: `list`, `log`, `promote`, `drop` for trial and standing correction rules. | `log`/`promote`/`drop` |
-| `memory_spaces` | List Spaces permitted by `--space` with fact, concept, lesson, conflict, and due-review counts. | No |
+| `memory_spaces` | List Spaces permitted by the policy with fact, concept, lesson, conflict, due-review counts, and active pipeline capabilities. | No |
+| `memory_ingest` | Distill raw session text/notes into atomic facts & implicit traits (optional HTTP extractor or deterministic fallback), guarded by the semantic write-gate (`ADD \| NOOP \| UPDATE \| SUPERSEDE`). | Yes (unless `dry_run`) |
+| `memory_modules` | Inspect the active plug-and-play `MemoryPipeline` manifest (ingest stages, primary/expansion retrievers, fusion, reranker, abstention gate, `Off \| Shadow \| Active` modes). | No |
 
 ### Resources (2 templates)
 
@@ -280,7 +282,13 @@ opensecond-memory lessons promote 1
 opensecond-memory lessons drop 1
 opensecond-memory stats --history
 opensecond-memory stats --conflicts
+opensecond-memory stats --manifest
 opensecond-memory stats --review <item-id> --outcome boost
+opensecond-memory ingest "Decided to use Rust edition 2024 across all services."
+opensecond-memory import ./docs/memory/ --space engineering
+opensecond-memory --pipeline sota --read-spaces '*' recall "deployment gateway" --active-space proj:alpha
+opensecond-memory --pipeline sota --read-spaces '*' hook user-prompt --query "what port is the gateway on?" --format claude
+opensecond-memory setup claude --pipeline sota --read-spaces '*' --write-space personal --hooks
 ```
 
 ---
@@ -291,12 +299,21 @@ opensecond-memory stats --review <item-id> --outcome boost
 | --- | --- | --- |
 | `OPENSECOND_MEMORY_DB` | `~/.opensecond-memory/memory.db` | SQLite database file path |
 | `OPENSECOND_MEMORY_SPACES` | *(unrestricted)* | Comma-separated Space allowlist |
+| `OPENSECOND_MEMORY_READ_SPACES` | *(none)* | Comma-separated cross-project Spaces searched by default (`*` = all permitted Spaces) |
+| `OPENSECOND_MEMORY_WRITE_SPACE` | *(first Space / `personal`)* | Default Space for writes when omitted |
 | `OPENSECOND_MEMORY_READONLY` | `false` | Refuse mutations and skip recall reinforcement |
+| `OPENSECOND_MEMORY_PIPELINE` | `default` (`sota` with reranker) | Pipeline preset (`default` or `sota`) |
 | `OPENSECOND_MEMORY_LISTEN` | `127.0.0.1:8742` | Bind address for `serve` |
 | `OPENSECOND_MEMORY_TOKEN` | *(none)* | Bearer auth token required on `/mcp` |
 | `OPENSECOND_MEMORY_EMBED_URL` | *(none)* | Optional local HTTP embedding endpoint (OpenAI-compatible or Ollama) |
 | `OPENSECOND_MEMORY_EMBED_MODEL` | `nomic-embed-text` | Embedding model identifier |
 | `OPENSECOND_MEMORY_EMBED_API_KEY` | *(none)* | Optional Bearer key for the embedding endpoint |
+| `OPENSECOND_MEMORY_RERANK_URL` | *(none)* | Optional Stage-2 HTTP cross-encoder reranker endpoint (`/v1/rerank`) |
+| `OPENSECOND_MEMORY_RERANK_MODEL` | *(none)* | Optional reranker model identifier |
+| `OPENSECOND_MEMORY_RERANK_API_KEY` | *(none)* | Optional Bearer key for the reranker endpoint |
+| `OPENSECOND_MEMORY_EXTRACT_URL` | *(none)* | Optional write-time HTTP fact extractor endpoint (`/v1/chat/completions`) |
+| `OPENSECOND_MEMORY_EXTRACT_MODEL` | `qwen2.5-3b-instruct` | Fact extractor model identifier |
+| `OPENSECOND_MEMORY_EXTRACT_API_KEY` | *(none)* | Optional Bearer key for the fact extractor endpoint |
 
 Works 100% offline with zero external services when `OPENSECOND_MEMORY_EMBED_URL` is unset.
 

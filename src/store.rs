@@ -23,6 +23,7 @@ use crate::mnemonic::{
 };
 use crate::pipeline::abstention::AbstentionGate;
 use crate::pipeline::context::{ForgetEvent, IngestEvent, ModuleMode, RecallContext, StoreView};
+use crate::pipeline::extractor::{ExtractorConfig, HttpFactExtractor};
 use crate::pipeline::fusion::FusionPolicy;
 use crate::pipeline::ingest::IngestStage;
 use crate::pipeline::rerank::{HttpReranker, RerankConfig, Reranker};
@@ -63,6 +64,7 @@ pub struct MemoryEngine {
     deferred_cognition_flush: bool,
     pipeline: MemoryPipeline,
     http_reranker: Option<HttpReranker>,
+    http_extractor: Option<HttpFactExtractor>,
 }
 
 impl Drop for MemoryEngine {
@@ -103,6 +105,7 @@ impl MemoryEngine {
             deferred_cognition_flush: false,
             pipeline: MemoryPipeline::default_standard(),
             http_reranker: None,
+            http_extractor: None,
         })
     }
 
@@ -130,6 +133,7 @@ impl MemoryEngine {
             deferred_cognition_flush: true,
             pipeline: MemoryPipeline::default_standard(),
             http_reranker: None,
+            http_extractor: None,
         })
     }
 
@@ -142,6 +146,98 @@ impl MemoryEngine {
     pub fn with_http_reranker(mut self, cfg: RerankConfig) -> Result<Self, MemoryError> {
         self.http_reranker = Some(HttpReranker::new(cfg)?);
         Ok(self)
+    }
+
+    /// Attaches an optional async HTTP write-time fact extractor (`/v1/chat/completions`)
+    /// used by `ingest` and `hook session-end`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Embedding`] if the HTTP client fails to initialize.
+    pub fn with_http_extractor(mut self, cfg: ExtractorConfig) -> Result<Self, MemoryError> {
+        self.http_extractor = Some(HttpFactExtractor::new(cfg)?);
+        Ok(self)
+    }
+
+    /// Borrows the optional async HTTP fact extractor, if configured.
+    #[must_use]
+    pub const fn http_extractor(&self) -> Option<&HttpFactExtractor> {
+        self.http_extractor.as_ref()
+    }
+
+    /// Returns `true` when dense HTTP embeddings are configured.
+    #[must_use]
+    pub const fn has_embeddings(&self) -> bool {
+        self.embed.is_some()
+    }
+
+    /// Returns `true` when an HTTP Stage-2 cross-encoder reranker is configured.
+    #[must_use]
+    pub const fn has_http_reranker(&self) -> bool {
+        self.http_reranker.is_some()
+    }
+
+    /// Returns `true` when an HTTP write-time fact extractor is configured.
+    #[must_use]
+    pub const fn has_http_extractor(&self) -> bool {
+        self.http_extractor.is_some()
+    }
+
+    /// Hydrates all registered in-memory [`IngestStage`] subsystems (e.g. `OkapiBm25Subsystem`,
+    /// `EntityGraphSubsystem`, `PersonaSubsystem`, `EpisodicSubsystem`) by replaying existing
+    /// active facts from SQLite across every Space.
+    ///
+    /// Call after attaching a multi-subsystem [`MemoryPipeline`] to an existing on-disk database.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on SQLite read or stage failure.
+    pub fn hydrate_pipeline(&self) -> Result<usize, MemoryError> {
+        if self.pipeline.manifest().ingest_stages.is_empty() {
+            return Ok(0);
+        }
+        let spaces = self.list_db_spaces()?;
+        let mut hydrated = 0_usize;
+        for space in spaces {
+            let active = self.list_active_facts(&space)?;
+            for fact in &active {
+                self.pipeline.notify_remember(&IngestEvent {
+                    space: &space,
+                    fact,
+                    outcome: "hydrated",
+                    superseded_fact_ids: &[],
+                    now_secs: fact.updated_at,
+                })?;
+                hydrated += 1;
+            }
+        }
+        Ok(hydrated)
+    }
+
+    /// Lists all active facts in `space` (crate-internal helper for write-gate & ingest).
+    pub(crate) fn list_active_facts_in_space(
+        &self,
+        space: &str,
+    ) -> Result<Vec<FactRecord>, MemoryError> {
+        self.list_active_facts(space)
+    }
+
+    /// Lists all distinct Space names persisted in SQLite.
+    pub(crate) fn list_db_spaces(&self) -> Result<Vec<String>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT space FROM spaces
+             UNION
+             SELECT DISTINCT space FROM facts
+             UNION
+             SELECT DISTINCT space FROM concepts
+             UNION
+             SELECT DISTINCT space FROM lessons",
+        )?;
+        let mut db_spaces = Vec::new();
+        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            db_spaces.push(row?);
+        }
+        Ok(db_spaces)
     }
 
     /// Borrows the active plug-and-play [`MemoryPipeline`].
@@ -159,10 +255,14 @@ impl MemoryEngine {
         self.pipeline.manifest()
     }
 
-    /// Replaces the entire [`MemoryPipeline`] (builder style).
+    /// Replaces the entire [`MemoryPipeline`] (builder style) and hydrates registered
+    /// in-memory ingest stages from any existing active SQLite facts.
     #[must_use]
     pub fn with_pipeline(mut self, pipeline: MemoryPipeline) -> Self {
         self.pipeline = pipeline;
+        if let Err(err) = self.hydrate_pipeline() {
+            tracing::warn!("pipeline hydration from SQLite failed: {err}");
+        }
         self
     }
 
@@ -311,8 +411,7 @@ impl MemoryEngine {
         req: RememberRequest,
         now_secs: i64,
     ) -> Result<RememberReceipt, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let space = self.policy.resolve_write_space(req.space.as_deref())?;
         let value = req.value.trim().to_owned();
         if value.is_empty() {
             return Err(MemoryError::InvalidInput(
@@ -584,13 +683,31 @@ impl MemoryEngine {
     }
 
     /// Runs hybrid recall combining FTS5 BM25, optional HTTP embeddings, concept-graph
-    /// spreading activation, and FSRS-5 retention weighting.
+    /// spreading activation, optional Stage-2 HTTP cross-encoder reranking, and FSRS-5
+    /// retention weighting across one or multiple permitted Spaces.
     ///
     /// # Errors
     ///
     /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    #[allow(clippy::too_many_lines)]
     pub async fn recall(&mut self, req: RecallRequest) -> Result<RecallResponse, MemoryError> {
         let now_secs = now_unix_secs();
+        let db_spaces = self.list_db_spaces()?;
+        let target_spaces =
+            self.policy
+                .resolve_read_spaces(req.space.as_deref(), &req.spaces, db_spaces)?;
+        let final_limit = req.limit.unwrap_or(10).clamp(1, 50);
+        let stage1_limit = if self.http_reranker.is_some() {
+            final_limit.clamp(25, 50)
+        } else {
+            final_limit
+        };
+        let active_norm = req
+            .active_space
+            .as_deref()
+            .and_then(|s| crate::space::normalize_space(s).ok());
+        let should_reinforce = !self.policy.is_readonly() && req.reinforce.unwrap_or(true);
+
         let query_vec = if let Some(client) = self.embed.clone()
             && !req.query.trim().is_empty()
         {
@@ -604,47 +721,172 @@ impl MemoryEngine {
         } else {
             None
         };
-        let mut resp = if self.http_reranker.is_some() {
-            // Defer abstention gating until AFTER Stage-2 cross-encoder reranking so multilingual
-            // and paraphrase candidates are scored by the cross-encoder before abstention checks.
-            let gate_id = self.pipeline.abstention_gate_id().to_owned();
-            let prev_gate_mode = self.pipeline.mode(&gate_id);
+
+        let is_multi = target_spaces.len() > 1;
+        let defer_gate = self.http_reranker.is_some() || is_multi;
+        let gate_id = self.pipeline.abstention_gate_id().to_owned();
+        let prev_gate_mode = self.pipeline.mode(&gate_id);
+        if defer_gate {
             self.pipeline.set_mode(&gate_id, ModuleMode::Off);
-            let res = self.recall_at(req.clone(), now_secs, query_vec.as_deref());
+        }
+
+        let mut resp = if is_multi {
+            let mut merged_hits = Vec::new();
+            let mut used_embeddings = false;
+            let mut err_out = None;
+            for sp in &target_spaces {
+                let mut per_req = req.clone();
+                per_req.space = Some(sp.clone());
+                per_req.spaces.clear();
+                per_req.limit = Some(stage1_limit);
+                per_req.reinforce = Some(false);
+                match self.recall_at(per_req, now_secs, query_vec.as_deref()) {
+                    Ok(per_resp) => {
+                        used_embeddings |= per_resp.used_embeddings;
+                        for mut hit in per_resp.hits {
+                            if active_norm
+                                .as_deref()
+                                .is_some_and(|act| hit.fact.space == act)
+                            {
+                                hit.score *= 1.10;
+                            }
+                            merged_hits.push(hit);
+                        }
+                    }
+                    Err(err) => {
+                        err_out = Some(err);
+                        break;
+                    }
+                }
+            }
             self.pipeline.set_mode(&gate_id, prev_gate_mode);
-            res?
+            if let Some(err) = err_out {
+                return Err(err);
+            }
+            merged_hits.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.fact.space.cmp(&b.fact.space))
+                    .then_with(|| a.fact.id.cmp(&b.fact.id))
+            });
+            merged_hits.truncate(stage1_limit);
+            RecallResponse {
+                space: "*".to_owned(),
+                searched_spaces: target_spaces.clone(),
+                query: req.query.trim().to_owned(),
+                hits: merged_hits,
+                reinforced: false,
+                used_embeddings,
+                reranked: false,
+                abstained: false,
+                abstained_reason: None,
+            }
         } else {
-            self.recall_at(req.clone(), now_secs, query_vec.as_deref())?
+            let mut single_req = req.clone();
+            single_req.space = target_spaces.first().cloned();
+            single_req.spaces.clear();
+            single_req.limit = Some(stage1_limit);
+            if defer_gate {
+                single_req.reinforce = Some(false);
+            }
+            let res = self.recall_at(single_req, now_secs, query_vec.as_deref());
+            if defer_gate {
+                self.pipeline.set_mode(&gate_id, prev_gate_mode);
+            }
+            res?
         };
+
         if let Some(reranker) = self.http_reranker.clone()
             && !resp.query.is_empty()
-            && resp.hits.len() > 1
+            && !resp.hits.is_empty()
         {
-            match reranker.rerank_hits(&resp.query, resp.hits.clone()).await {
-                Ok(reranked) => {
-                    resp.hits = reranked;
+            if resp.hits.len() > 1 {
+                match reranker.rerank_hits(&resp.query, resp.hits.clone()).await {
+                    Ok(reranked) => {
+                        resp.hits = reranked;
+                        resp.reranked = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!("optional HTTP reranker failed: {err}");
+                    }
                 }
-                Err(err) => {
-                    tracing::warn!("optional HTTP reranker failed: {err}");
+            } else if let Some(only_hit) = resp.hits.first_mut() {
+                let candidates = [(
+                    only_hit.fact.title.clone(),
+                    only_hit.fact.value.clone(),
+                    only_hit.score,
+                )];
+                match reranker.rerank_scored_texts(&resp.query, &candidates).await {
+                    Ok((scored, _)) => {
+                        if let Some(first) = scored.first() {
+                            only_hit.score = first.score;
+                            resp.reranked = true;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("optional HTTP reranker failed on single hit: {err}");
+                    }
                 }
             }
-            if self.pipeline.mode(self.pipeline.abstention_gate_id()) == ModuleMode::Active {
-                let space = self.policy.resolve_space(req.space.as_deref())?;
-                let ctx = RecallContext {
-                    space: &space,
-                    query: resp.query.trim(),
-                    limit: req.limit.unwrap_or(10).clamp(1, 100),
-                    graph_hops: req.graph_hops.unwrap_or(1).min(3),
-                    include_superseded: req.include_superseded,
-                    now_secs,
-                    query_embedding: query_vec.as_deref(),
-                };
-                if let crate::pipeline::AbstentionDecision::Abstain { .. } =
-                    self.pipeline.evaluate_abstention(&ctx, resp.hits.clone())?
+        }
+
+        if defer_gate && self.pipeline.mode(&gate_id) == ModuleMode::Active {
+            let ctx_space = target_spaces
+                .first()
+                .map_or(self.policy.default_space(), String::as_str);
+            let ctx = RecallContext {
+                space: ctx_space,
+                query: resp.query.trim(),
+                limit: final_limit,
+                graph_hops: req.graph_hops.unwrap_or(1).min(3),
+                include_superseded: req.include_superseded,
+                now_secs,
+                query_embedding: query_vec.as_deref(),
+            };
+            if let crate::pipeline::AbstentionDecision::Abstain { reason } =
+                self.pipeline.evaluate_abstention(&ctx, resp.hits.clone())?
+            {
+                resp.hits.clear();
+                resp.abstained = true;
+                resp.abstained_reason = Some(reason);
+            }
+        }
+
+        resp.hits.truncate(final_limit);
+
+        if defer_gate && should_reinforce && !resp.hits.is_empty() {
+            let mut reinforced = false;
+            for hit in resp.hits.iter_mut().take(MAX_AUTO_REINFORCE) {
+                if hit.fact.status != FactStatus::Active {
+                    continue;
+                }
+                if self
+                    .policy
+                    .resolve_write_space(Some(&hit.fact.space))
+                    .is_err()
                 {
-                    resp.hits.clear();
+                    continue;
                 }
+                let (new_r, _) = self.reinforce_item_internal(
+                    &hit.fact.space,
+                    &hit.fact.id,
+                    &hit.fact.title,
+                    "recall",
+                    now_secs,
+                )?;
+                self.conn.execute(
+                    "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
+                    params![now_secs, hit.fact.space, hit.fact.id],
+                )?;
+                hit.fact.last_recalled_at = Some(now_secs);
+                hit.retrievability = new_r;
+                reinforced = true;
             }
+            resp.reinforced = reinforced;
+        }
+
+        if resp.searched_spaces.is_empty() {
+            resp.searched_spaces = target_spaces;
         }
         Ok(resp)
     }
@@ -699,7 +941,9 @@ impl MemoryEngine {
         let mut outcome = self.pipeline.execute_recall(&ctx, &view)?;
         drop(view);
 
-        let should_reinforce = !self.policy.is_readonly() && req.reinforce.unwrap_or(true);
+        let should_reinforce = !self.policy.is_readonly()
+            && req.reinforce.unwrap_or(true)
+            && self.policy.resolve_write_space(Some(&space)).is_ok();
         let mut reinforced = false;
         if should_reinforce {
             for hit in outcome.hits.iter_mut().take(MAX_AUTO_REINFORCE) {
@@ -722,12 +966,17 @@ impl MemoryEngine {
             }
         }
 
+        let abstained = outcome.abstained_reason.is_some();
         let resp = RecallResponse {
+            searched_spaces: vec![space.clone()],
             space,
             query,
             hits: outcome.hits.clone(),
             reinforced,
             used_embeddings: outcome.used_embeddings,
+            reranked: false,
+            abstained,
+            abstained_reason: outcome.abstained_reason.clone(),
         };
         Ok((resp, outcome))
     }
@@ -744,8 +993,7 @@ impl MemoryEngine {
         req: ForgetRequest,
         now_secs: i64,
     ) -> Result<ForgetReceipt, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let space = self.policy.resolve_write_space(req.space.as_deref())?;
         let fact_id = req.fact_id.trim();
         let Some(fact) = self.get_fact_raw(&space, fact_id)? else {
             return Err(MemoryError::NotFound(format!(
@@ -996,8 +1244,7 @@ impl MemoryEngine {
         req: GraphUpsertConceptRequest,
         now_secs: i64,
     ) -> Result<ConceptNodeView, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let space = self.policy.resolve_write_space(req.space.as_deref())?;
         let cid = req.concept_id.trim();
         if cid.is_empty() || req.title.trim().is_empty() {
             return Err(MemoryError::InvalidInput(
@@ -1053,8 +1300,7 @@ impl MemoryEngine {
         req: GraphLinkRequest,
         now_secs: i64,
     ) -> Result<ConceptEdgeView, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let space = self.policy.resolve_write_space(req.space.as_deref())?;
         let from = req.from.trim();
         let to = req.to.trim();
         if from.is_empty() || to.is_empty() {
@@ -1124,8 +1370,7 @@ impl MemoryEngine {
         to: &str,
         kind: &str,
     ) -> Result<bool, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         let kind_label = link_kind_str(parse_link_kind(kind)?);
         let changed = self.conn.execute(
             "DELETE FROM concept_edges
@@ -1146,8 +1391,7 @@ impl MemoryEngine {
         req: LogLessonRequest,
         now_secs: i64,
     ) -> Result<LessonRecord, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(req.space.as_deref())?;
+        let space = self.policy.resolve_write_space(req.space.as_deref())?;
         let rule = req.rule.trim();
         if rule.is_empty() {
             return Err(MemoryError::InvalidInput(
@@ -1240,8 +1484,7 @@ impl MemoryEngine {
         new_rule: Option<&str>,
         now_secs: i64,
     ) -> Result<LessonRecord, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         let existing_space = self.lesson_space(lesson_id)?;
         self.policy.assert_same_space(&space, &existing_space)?;
 
@@ -1272,8 +1515,7 @@ impl MemoryEngine {
         lesson_id: i64,
         now_secs: i64,
     ) -> Result<LessonRecord, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         let existing_space = self.lesson_space(lesson_id)?;
         self.policy.assert_same_space(&space, &existing_space)?;
 
@@ -1464,8 +1706,7 @@ impl MemoryEngine {
         note: Option<&str>,
         now_secs: i64,
     ) -> Result<RetentionReviewReceipt, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         let (label, rating) = parse_review_outcome(outcome)?;
         let row = self
             .load_retention_row(&space, item_id.trim())?
@@ -1648,8 +1889,7 @@ impl MemoryEngine {
         note: Option<&str>,
         now_secs: i64,
     ) -> Result<RevisionHistoryEntry, MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         let (entry, winner_fid, loser_fids) = self.with_cognition_mut(&space, now_secs, |cog| {
             cog.resolve_conflict(conflict_id, winning_claim_id, note, now_secs)
         })?;
@@ -1890,8 +2130,7 @@ impl MemoryEngine {
         vec: &[f32],
         now_secs: i64,
     ) -> Result<(), MemoryError> {
-        self.policy.check_write()?;
-        let space = self.policy.resolve_space(space_opt)?;
+        let space = self.policy.resolve_write_space(space_opt)?;
         self.store_embedding(fact_id, &space, model, vec, now_secs)
     }
 

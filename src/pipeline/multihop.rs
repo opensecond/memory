@@ -162,9 +162,7 @@ impl Retriever for IterativeBridgeRetriever {
                 if seed_set.contains(fid.as_str()) {
                     continue;
                 }
-                let ts = store
-                    .get_fact(ctx.space, &fid)?
-                    .map_or(0, |f| f.updated_at);
+                let ts = store.get_fact(ctx.space, &fid)?.map_or(0, |f| f.updated_at);
                 if ts > max_ts {
                     max_ts = ts;
                 }
@@ -288,22 +286,110 @@ fn collect_dialogue_speaker_labels(text: &str) -> BTreeSet<String> {
 
 /// Extracts salient novel bridge entities (proper nouns / named actors / IDs) from a short
 /// query-matched sentence window, weighted by same-sentence proximity to query terms.
+#[allow(clippy::too_many_lines)]
 fn extract_novel_bridge_entities(
     focused_window: &str,
     query_lower_terms: &BTreeSet<String>,
     speaker_labels: &BTreeSet<String>,
 ) -> Vec<(String, f64)> {
     const EXCLUDED: &[&str] = &[
-        "the", "this", "that", "these", "those", "there", "here", "where", "when", "what",
-        "which", "who", "whom", "whose", "why", "how", "user", "assistant", "system", "date",
-        "memory", "session", "part", "monday", "tuesday", "wednesday", "thursday", "friday",
-        "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july",
-        "august", "september", "october", "november", "december", "yes", "no", "well", "also",
-        "then", "after", "before", "later", "today", "yesterday", "tomorrow", "because", "while",
-        "about", "some", "many", "most", "much", "very", "just", "only", "still", "even", "such",
-        "however", "therefore", "although", "actually", "really", "maybe", "please", "thanks",
-        "hello", "hi", "hey", "okay", "sure", "great", "good", "nice", "they", "them", "their",
-        "she", "her", "his", "him", "our", "your", "you", "and", "but", "for", "with", "from",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "there",
+        "here",
+        "where",
+        "when",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "why",
+        "how",
+        "user",
+        "assistant",
+        "system",
+        "date",
+        "memory",
+        "session",
+        "part",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+        "yes",
+        "no",
+        "well",
+        "also",
+        "then",
+        "after",
+        "before",
+        "later",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "because",
+        "while",
+        "about",
+        "some",
+        "many",
+        "most",
+        "much",
+        "very",
+        "just",
+        "only",
+        "still",
+        "even",
+        "such",
+        "however",
+        "therefore",
+        "although",
+        "actually",
+        "really",
+        "maybe",
+        "please",
+        "thanks",
+        "hello",
+        "hi",
+        "hey",
+        "okay",
+        "sure",
+        "great",
+        "good",
+        "nice",
+        "they",
+        "them",
+        "their",
+        "she",
+        "her",
+        "his",
+        "him",
+        "our",
+        "your",
+        "you",
+        "and",
+        "but",
+        "for",
+        "with",
+        "from",
     ];
 
     let mut weights: BTreeMap<String, f64> = BTreeMap::new();
@@ -327,7 +413,8 @@ fn extract_novel_bridge_entities(
         let sent_mult = if has_query_anchor { 3.0 } else { 0.45 };
 
         for raw_tok in tokens {
-            let clean = raw_tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+            let clean =
+                raw_tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
             if clean.len() < 3 {
                 continue;
             }

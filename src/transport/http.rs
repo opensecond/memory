@@ -22,6 +22,7 @@ const SESSION_HEADER: &str = "mcp-session-id";
 
 /// Static health metadata returned by `GET /health`.
 #[derive(Debug, Clone, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct HealthInfo {
     /// Service status (`"ok"`).
     pub status: &'static str,
@@ -33,17 +34,33 @@ pub struct HealthInfo {
     pub readonly: bool,
     /// Allowlisted Spaces (`null` when unrestricted).
     pub allowed_spaces: Option<Vec<String>>,
+    /// Default write Space when mutations omit `space`.
+    pub write_space: String,
+    /// Whether multi-Space cross-project recall is active by default.
+    pub multi_space_read: bool,
+    /// Whether dense HTTP embeddings are configured.
+    pub embeddings_enabled: bool,
+    /// Whether a Stage-2 HTTP cross-encoder reranker is configured.
+    pub reranker_enabled: bool,
+    /// Whether an HTTP write-time fact extractor is configured.
+    pub extractor_enabled: bool,
 }
 
 impl HealthInfo {
-    /// Builds a [`HealthInfo`] snapshot from server policy settings.
+    /// Builds a [`HealthInfo`] snapshot from server policy and pipeline settings.
     pub fn from_server(server: &McpServer) -> Self {
+        let engine = server.engine();
         Self {
             status: "ok",
             service: "opensecond-memory",
             version: env!("CARGO_PKG_VERSION"),
-            readonly: server.engine().policy().is_readonly(),
-            allowed_spaces: server.engine().policy().allowed_spaces(),
+            readonly: engine.policy().is_readonly(),
+            allowed_spaces: engine.policy().allowed_spaces(),
+            write_space: engine.policy().write_space().to_owned(),
+            multi_space_read: engine.policy().is_multi_space_read(),
+            embeddings_enabled: engine.has_embeddings(),
+            reranker_enabled: engine.has_http_reranker(),
+            extractor_enabled: engine.has_http_extractor(),
         }
     }
 }

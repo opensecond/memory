@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::store::{MemoryEngine, now_unix_secs};
 use crate::types::{
-    AuthorityTier, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, LessonStatus,
-    LogLessonRequest, RecallRequest, RememberLinkInput, RememberRequest,
+    AuthorityTier, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, IngestRequest,
+    LessonStatus, LogLessonRequest, RecallRequest, RememberLinkInput, RememberRequest,
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -167,6 +167,8 @@ impl McpServer {
             "memory_graph" => self.tool_graph(args),
             "memory_lesson" => self.tool_lesson(args),
             "memory_spaces" => self.tool_spaces(),
+            "memory_ingest" => self.tool_ingest(args).await,
+            "memory_modules" => self.tool_modules(),
             other => {
                 return jsonrpc_err(id, INVALID_PARAMS, &format!("unknown tool '{other}'"));
             }
@@ -362,6 +364,9 @@ impl McpServer {
         #[derive(Deserialize)]
         struct Args {
             space: Option<String>,
+            #[serde(default)]
+            spaces: Vec<String>,
+            active_space: Option<String>,
             query: String,
             limit: Option<usize>,
             #[serde(default)]
@@ -374,6 +379,8 @@ impl McpServer {
             .engine
             .recall(RecallRequest {
                 space: parsed.space,
+                spaces: parsed.spaces,
+                active_space: parsed.active_space,
                 query: parsed.query,
                 limit: parsed.limit,
                 include_superseded: parsed.include_superseded,
@@ -605,8 +612,61 @@ impl McpServer {
             .map_err(|e| e.to_string())?;
         serde_json::to_value(json!({
             "default_space": self.engine.policy().default_space(),
+            "write_space": self.engine.policy().write_space(),
+            "multi_space_read": self.engine.policy().is_multi_space_read(),
             "readonly": self.engine.policy().is_readonly(),
+            "embeddings_enabled": self.engine.has_embeddings(),
+            "reranker_enabled": self.engine.has_http_reranker(),
+            "extractor_enabled": self.engine.has_http_extractor(),
             "spaces": spaces,
+        }))
+        .map_err(|e| e.to_string())
+    }
+
+    async fn tool_ingest(&mut self, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct Args {
+            space: Option<String>,
+            text: String,
+            source: Option<String>,
+            session_date: Option<String>,
+            category: Option<String>,
+            authority: Option<AuthorityTier>,
+            #[serde(default)]
+            dry_run: bool,
+        }
+        let parsed: Args = serde_json::from_value(args).map_err(|e| e.to_string())?;
+        let extractor = self.engine.http_extractor().cloned();
+        let receipt = self
+            .engine
+            .ingest_text(
+                IngestRequest {
+                    space: parsed.space,
+                    text: parsed.text,
+                    source: parsed.source,
+                    session_date: parsed.session_date,
+                    category: parsed.category,
+                    authority: parsed.authority,
+                    dry_run: parsed.dry_run,
+                },
+                extractor.as_ref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(receipt).map_err(|e| e.to_string())
+    }
+
+    fn tool_modules(&self) -> Result<Value, String> {
+        let manifest = self.engine.pipeline_manifest();
+        serde_json::to_value(json!({
+            "default_space": self.engine.policy().default_space(),
+            "write_space": self.engine.policy().write_space(),
+            "multi_space_read": self.engine.policy().is_multi_space_read(),
+            "readonly": self.engine.policy().is_readonly(),
+            "embeddings_enabled": self.engine.has_embeddings(),
+            "reranker_enabled": self.engine.has_http_reranker(),
+            "extractor_enabled": self.engine.has_http_extractor(),
+            "manifest": manifest,
         }))
         .map_err(|e| e.to_string())
     }
@@ -656,144 +716,172 @@ fn handle_resource_templates_list() -> Value {
 
 #[allow(clippy::too_many_lines)]
 fn handle_tools_list() -> Value {
-    json!({
-        "tools": [
-            {
-                "name": "memory_profile",
-                "description": "Return a token-budgeted Markdown memory profile for a Space, including active facts, standing/trial lessons, open conflicts, and decaying memories.",
-                "annotations": { "readOnlyHint": true },
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "space": { "type": "string", "description": "Target Space identifier (defaults to server default Space)." },
-                        "max_tokens": { "type": "integer", "minimum": 64, "maximum": 16000, "description": "Approximate token budget (chars / 4)." },
-                        "include_lessons": { "type": "boolean", "description": "Include active standing and trial lessons." },
-                        "include_decaying": { "type": "boolean", "description": "Include decaying memory attention reminders." }
-                    }
+    let tools = vec![
+        json!({
+            "name": "memory_profile",
+            "description": "Return a token-budgeted Markdown memory profile for a Space, including active facts, standing/trial lessons, open conflicts, and decaying memories.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "space": { "type": "string", "description": "Target Space identifier (defaults to server default Space)." },
+                    "max_tokens": { "type": "integer", "minimum": 64, "maximum": 16000, "description": "Approximate token budget (chars / 4)." },
+                    "include_lessons": { "type": "boolean", "description": "Include active standing and trial lessons." },
+                    "include_decaying": { "type": "boolean", "description": "Include decaying memory attention reminders." }
                 }
-            },
-            {
-                "name": "memory_remember",
-                "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic).",
-                "annotations": { "readOnlyHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["value"],
-                    "properties": {
-                        "space": { "type": "string" },
-                        "subject": { "type": "string" },
-                        "attribute": { "type": "string" },
-                        "value": { "type": "string" },
-                        "title": { "type": "string" },
-                        "category": { "type": "string" },
-                        "authority": { "type": "string", "enum": ["owner", "owner_confirmed", "assistant", "external"] },
-                        "source": { "type": "string" },
-                        "evidence": { "type": "string" },
-                        "tags": { "type": "array", "items": { "type": "string" } },
-                        "pinned": { "type": "boolean" },
-                        "valid_from": { "type": "integer" },
-                        "valid_until": { "type": "integer" },
-                        "links": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "required": ["to"],
-                                "properties": {
-                                    "to": { "type": "string" },
-                                    "kind": { "type": "string", "enum": ["requires", "solves", "contrasts_with", "part_of", "extends", "relates"] },
-                                    "weight": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
-                                    "rationale": { "type": "string" }
-                                }
+            }
+        }),
+        json!({
+            "name": "memory_remember",
+            "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic).",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["value"],
+                "properties": {
+                    "space": { "type": "string" },
+                    "subject": { "type": "string" },
+                    "attribute": { "type": "string" },
+                    "value": { "type": "string" },
+                    "title": { "type": "string" },
+                    "category": { "type": "string" },
+                    "authority": { "type": "string", "enum": ["owner", "owner_confirmed", "assistant", "external"] },
+                    "source": { "type": "string" },
+                    "evidence": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "pinned": { "type": "boolean" },
+                    "valid_from": { "type": "integer" },
+                    "valid_until": { "type": "integer" },
+                    "links": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["to"],
+                            "properties": {
+                                "to": { "type": "string" },
+                                "kind": { "type": "string", "enum": ["requires", "solves", "contrasts_with", "part_of", "extends", "relates"] },
+                                "weight": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
+                                "rationale": { "type": "string" }
                             }
                         }
                     }
                 }
-            },
-            {
-                "name": "memory_recall",
-                "description": "Hybrid retrieval combining FTS5 BM25, optional HTTP embeddings, concept-graph spreading activation, and FSRS-5 retention weighting. Automatically reinforces recalled active memories unless running in --readonly mode.",
-                "annotations": { "readOnlyHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["query"],
-                    "properties": {
-                        "space": { "type": "string" },
-                        "query": { "type": "string" },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                        "include_superseded": { "type": "boolean" },
-                        "reinforce": { "type": "boolean" },
-                        "graph_hops": { "type": "integer", "minimum": 0, "maximum": 3 }
-                    }
-                }
-            },
-            {
-                "name": "memory_forget",
-                "description": "Retract a stored fact with an auditable tombstone entry in revision history, removing it from active recall, the concept graph, embeddings, and retention scheduling.",
-                "annotations": { "readOnlyHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "required": ["fact_id"],
-                    "properties": {
-                        "space": { "type": "string" },
-                        "fact_id": { "type": "string" },
-                        "reason": { "type": "string" }
-                    }
-                }
-            },
-            {
-                "name": "memory_graph",
-                "description": "Inspect the Space-partitioned concept graph, or link, unlink, and upsert concepts and weighted edges (refuses cross-Space edges).",
-                "annotations": { "readOnlyHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["inspect", "link", "unlink", "upsert"] },
-                        "space": { "type": "string" },
-                        "concept_id": { "type": "string" },
-                        "hops": { "type": "integer", "minimum": 1, "maximum": 4 },
-                        "from": { "type": "string" },
-                        "to": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["requires", "solves", "contrasts_with", "part_of", "extends", "relates"] },
-                        "weight": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
-                        "rationale": { "type": "string" },
-                        "title": { "type": "string" },
-                        "intuition": { "type": "string" },
-                        "formal_anchor": { "type": "string" },
-                        "where_it_breaks": { "type": "string" },
-                        "topics": { "type": "array", "items": { "type": "string" } }
-                    }
-                }
-            },
-            {
-                "name": "memory_lesson",
-                "description": "List active lessons, log a new trial (or standing) correction rule, promote a trial rule to standing, or drop a rule within one Space.",
-                "annotations": { "readOnlyHint": false },
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["list", "log", "promote", "drop"] },
-                        "space": { "type": "string" },
-                        "lesson_id": { "type": "integer" },
-                        "rule": { "type": "string" },
-                        "said": { "type": "string" },
-                        "wrong": { "type": "string" },
-                        "source": { "type": "string" },
-                        "status": { "type": "string", "enum": ["active", "trial", "standing", "dropped", "all"] },
-                        "standing": { "type": "boolean" }
-                    }
-                }
-            },
-            {
-                "name": "memory_spaces",
-                "description": "List Spaces permitted by the server allowlist with counts of active facts, concepts, active lessons, open conflicts, and due FSRS-5 items.",
-                "annotations": { "readOnlyHint": true },
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {}
+            }
+        }),
+        json!({
+            "name": "memory_recall",
+            "description": "Hybrid cognitive retrieval combining FTS5 BM25, Okapi BM25, optional dense embeddings, 2-hop bridge-entity & concept-graph spreading activation, optional Stage-2 cross-encoder reranking, calibrated abstention, and FSRS-5 retention weighting. Supports single-Space or cross-project multi-Space recall (pass space=\"*\" or spaces=[\"*\"]) with optional active_space soft boost.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "space": { "type": "string", "description": "Single Space identifier or \"*\" for all permitted Spaces (omit to use server default / --read-spaces)." },
+                    "spaces": { "type": "array", "items": { "type": "string" }, "description": "Explicit list of Spaces to search across (or [\"*\"] for all permitted Spaces)." },
+                    "active_space": { "type": "string", "description": "Optional current project Space given a gentle relevance boost during cross-Space recall." },
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                    "include_superseded": { "type": "boolean" },
+                    "reinforce": { "type": "boolean" },
+                    "graph_hops": { "type": "integer", "minimum": 0, "maximum": 3 }
                 }
             }
-        ]
-    })
+        }),
+        json!({
+            "name": "memory_forget",
+            "description": "Retract a stored fact with an auditable tombstone entry in revision history, removing it from active recall, the concept graph, embeddings, and retention scheduling.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["fact_id"],
+                "properties": {
+                    "space": { "type": "string" },
+                    "fact_id": { "type": "string" },
+                    "reason": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_graph",
+            "description": "Inspect the Space-partitioned concept graph, or link, unlink, and upsert concepts and weighted edges (refuses cross-Space edges).",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["inspect", "link", "unlink", "upsert"] },
+                    "space": { "type": "string" },
+                    "concept_id": { "type": "string" },
+                    "hops": { "type": "integer", "minimum": 1, "maximum": 4 },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["requires", "solves", "contrasts_with", "part_of", "extends", "relates"] },
+                    "weight": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
+                    "rationale": { "type": "string" },
+                    "title": { "type": "string" },
+                    "intuition": { "type": "string" },
+                    "formal_anchor": { "type": "string" },
+                    "where_it_breaks": { "type": "string" },
+                    "topics": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_lesson",
+            "description": "List active lessons, log a new trial (or standing) correction rule, promote a trial rule to standing, or drop a rule within one Space.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "log", "promote", "drop"] },
+                    "space": { "type": "string" },
+                    "lesson_id": { "type": "integer" },
+                    "rule": { "type": "string" },
+                    "said": { "type": "string" },
+                    "wrong": { "type": "string" },
+                    "source": { "type": "string" },
+                    "status": { "type": "string", "enum": ["active", "trial", "standing", "dropped", "all"] },
+                    "standing": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_spaces",
+            "description": "List Spaces permitted by the server allowlist with counts of active facts, concepts, active lessons, open conflicts, and due FSRS-5 items.",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "memory_ingest",
+            "description": "Distill a raw conversation transcript or note into normalized atomic facts and implicit user traits (using optional HTTP fact extractor or deterministic fallback), guarded by the semantic write-gate (ADD | NOOP | UPDATE | SUPERSEDE) to avoid duplicate bloat.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "space": { "type": "string" },
+                    "text": { "type": "string" },
+                    "source": { "type": "string" },
+                    "session_date": { "type": "string" },
+                    "category": { "type": "string" },
+                    "authority": { "type": "string", "enum": ["owner", "owner_confirmed", "assistant", "external"] },
+                    "dry_run": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_modules",
+            "description": "Inspect the active plug-and-play MemoryPipeline manifest (ingest stages, primary/expansion retrievers, fusion policy, Stage-2 reranker, abstention gate, Off/Shadow/Active modes, and configured endpoints).",
+            "annotations": { "readOnlyHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+    ];
+    json!({ "tools": tools })
 }
 
 fn jsonrpc_ok(id: &Value, result: &Value) -> Value {

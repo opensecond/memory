@@ -266,8 +266,14 @@ pub struct RememberReceipt {
 /// Request payload for hybrid memory recall.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecallRequest {
-    /// Target Space (defaults to server policy default).
+    /// Target Space (defaults to server policy default; `"*"` searches all permitted Spaces).
     pub space: Option<String>,
+    /// Optional list of Spaces to search across (`["*"]` searches all permitted Spaces).
+    #[serde(default)]
+    pub spaces: Vec<String>,
+    /// Optional active project/context Space given a gentle relevance boost during cross-Space recall.
+    #[serde(default)]
+    pub active_space: Option<String>,
     /// Natural-language or keyword search query.
     pub query: String,
     /// Maximum hits to return (clamped to `1..=50`, default `10`).
@@ -302,9 +308,13 @@ pub struct RecallHit {
 
 /// Response returned by hybrid recall.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RecallResponse {
-    /// Space searched.
+    /// Primary Space searched (or `"*"` for multi-Space recall).
     pub space: String,
+    /// All Spaces evaluated during this recall call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searched_spaces: Vec<String>,
     /// Query executed.
     pub query: String,
     /// Ranked hits, highest score first.
@@ -313,6 +323,117 @@ pub struct RecallResponse {
     pub reinforced: bool,
     /// True when an optional embedding vector contributed to scoring.
     pub used_embeddings: bool,
+    /// True when Stage-2 cross-encoder reranking scored the candidate pool.
+    #[serde(default)]
+    pub reranked: bool,
+    /// True when the calibrated abstention gate declined to return weak hits.
+    #[serde(default)]
+    pub abstained: bool,
+    /// Explanation emitted when [`Self::abstained`] is `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abstained_reason: Option<String>,
+}
+
+/// Semantic write-gate disposition for a candidate memory assertion (ADR 0052).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteGateAction {
+    /// Novel information — store as a new active fact.
+    Add,
+    /// Semantically redundant with an existing active fact — skip write.
+    Noop,
+    /// Refines or extends an existing active fact in the same slot.
+    Update,
+    /// Directly supersedes an outdated active fact.
+    Supersede,
+}
+
+impl WriteGateAction {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Noop => "noop",
+            Self::Update => "update",
+            Self::Supersede => "supersede",
+        }
+    }
+}
+
+/// Result of evaluating a candidate assertion against existing active facts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WriteGateDecision {
+    /// Recommended write action.
+    pub action: WriteGateAction,
+    /// Closest incumbent active fact ID, if any.
+    pub matched_fact_id: Option<String>,
+    /// Normalized lexical similarity in `[0.0, 1.0]` to the closest incumbent.
+    pub similarity: f64,
+    /// Concise human-readable explanation.
+    pub reason: String,
+}
+
+/// Request payload for distilling raw session/conversation text into atomic facts & traits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct IngestRequest {
+    /// Target Space (defaults to policy write Space).
+    pub space: Option<String>,
+    /// Raw transcript, conversation turn, or engineering note to distill.
+    pub text: String,
+    /// Optional provenance source label (defaults to `"ingest"`).
+    pub source: Option<String>,
+    /// Optional session date anchor (e.g. `"2026-12-31"`).
+    pub session_date: Option<String>,
+    /// Optional category override applied when deterministic fallback extracts facts.
+    pub category: Option<String>,
+    /// Optional epistemic authority tier (defaults to `assistant` for distilled notes, or `owner`).
+    pub authority: Option<AuthorityTier>,
+    /// When `true`, evaluate extraction + write-gate without mutating SQLite.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Summary receipt returned by `ingest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IngestReceipt {
+    /// Space targeted by ingestion.
+    pub space: String,
+    /// Whether the HTTP LLM fact extractor was used (`false` means deterministic fallback).
+    pub used_extractor: bool,
+    /// Whether this was a dry run.
+    pub dry_run: bool,
+    /// Total candidate assertions extracted.
+    pub extracted: usize,
+    /// Facts newly stored or updated in memory.
+    pub stored: usize,
+    /// Redundant duplicates skipped by the semantic write-gate (`NOOP`).
+    pub skipped_noop: usize,
+    /// Stored fact IDs (empty on dry run).
+    pub fact_ids: Vec<String>,
+    /// Per-candidate write-gate decisions.
+    pub decisions: Vec<WriteGateDecision>,
+}
+
+/// Summary receipt returned by `import` over Markdown files or directories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReceipt {
+    /// Space targeted by the import.
+    pub space: String,
+    /// Whether this was a dry run.
+    pub dry_run: bool,
+    /// Number of Markdown files scanned.
+    pub files_scanned: usize,
+    /// Number of secret/ignored files skipped for safety.
+    pub files_skipped: usize,
+    /// Number of sections extracted across scanned files.
+    pub sections_found: usize,
+    /// Number of sections stored or updated.
+    pub stored: usize,
+    /// Number of unchanged/redundant sections skipped as `NOOP`.
+    pub skipped_noop: usize,
+    /// Stored or updated fact IDs.
+    pub fact_ids: Vec<String>,
 }
 
 /// Request payload for forgetting (retracting) a fact.

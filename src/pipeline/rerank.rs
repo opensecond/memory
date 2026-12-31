@@ -162,10 +162,7 @@ impl HttpReranker {
         let q_char_len = query.chars().count();
         let rerank_query: String = if q_char_len > 700 {
             let head: String = query.chars().take(350).collect();
-            let tail: String = query
-                .chars()
-                .skip(q_char_len.saturating_sub(350))
-                .collect();
+            let tail: String = query.chars().skip(q_char_len.saturating_sub(350)).collect();
             format!("{head} ... {tail}")
         } else {
             query.to_owned()
@@ -248,10 +245,7 @@ impl HttpReranker {
         // Detect raw logit outputs (e.g. llama.cpp --reranking / BGE cross-encoders returning
         // unbounded logits like -11..+10) and map monotonically into (0, 1) while preserving exact
         // cross-encoder ranking order. Endpoints already returning [0, 1] probabilities pass verbatim.
-        let has_raw_logits = scores
-            .iter()
-            .flatten()
-            .any(|&s| !(0.0..=1.0).contains(&s));
+        let has_raw_logits = scores.iter().flatten().any(|&s| !(0.0..=1.0).contains(&s));
 
         let ce_probs: Vec<Option<f64>> = scores
             .iter()
@@ -337,10 +331,7 @@ impl HttpReranker {
         let q_char_len = query.chars().count();
         let rerank_query: String = if q_char_len > 700 {
             let head: String = query.chars().take(350).collect();
-            let tail: String = query
-                .chars()
-                .skip(q_char_len.saturating_sub(350))
-                .collect();
+            let tail: String = query.chars().skip(q_char_len.saturating_sub(350)).collect();
             format!("{head} ... {tail}")
         } else {
             query.to_owned()
@@ -462,7 +453,11 @@ impl HttpReranker {
                 cross_encoder_score: ce,
             });
         }
-        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.index.cmp(&b.index)));
+        out.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| a.index.cmp(&b.index))
+        });
         for (idx, (_, _, s1)) in candidates.iter().enumerate().skip(window) {
             let s1_norm = (s1 / max_stage1).clamp(0.0, 1.0) * 0.05;
             out.push(RerankedText {
@@ -569,10 +564,6 @@ impl HttpReranker {
                 .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
                 .then_with(|| a.1.fact_id.cmp(&b.1.fact_id))
         });
-        Ok(ranked
-            .into_iter()
-            .take(top_k)
-            .map(|(_, sig)| sig)
-            .collect())
+        Ok(ranked.into_iter().take(top_k).map(|(_, sig)| sig).collect())
     }
 }

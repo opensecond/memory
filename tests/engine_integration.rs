@@ -1366,8 +1366,16 @@ fn pack_recall_snippets_preserves_multi_hit_budget_and_living_persona_card() {
     // Persona card is prepended AND both session hits survive within the 3,000-char budget.
     assert_eq!(packed[0].fact_id, "living_persona");
     assert!(packed[0].text.contains("astrophysics"));
-    assert!(packed.iter().any(|p| p.subject == "s-1" && p.text.contains("astrophysics")));
-    assert!(packed.iter().any(|p| p.subject == "s-2" && p.text.contains("true crime")));
+    assert!(
+        packed
+            .iter()
+            .any(|p| p.subject == "s-1" && p.text.contains("astrophysics"))
+    );
+    assert!(
+        packed
+            .iter()
+            .any(|p| p.subject == "s-2" && p.text.contains("true crime"))
+    );
 }
 
 #[test]
@@ -1382,20 +1390,19 @@ fn sub_chunking_centered_window_and_multi_query_fanout_work_end_to_end() {
         .collect::<Vec<_>>()
         .join("\n");
     let chunks = split_turn_chunks(&transcript, 450, 2);
-    assert!(chunks.len() >= 4, "expected >=4 sub-chunks, got {}", chunks.len());
+    assert!(
+        chunks.len() >= 4,
+        "expected >=4 sub-chunks, got {}",
+        chunks.len()
+    );
     assert!(chunks.first().unwrap().contains("Turn 1 "));
     assert!(chunks.last().unwrap().contains("Turn 30 "));
 
     // 2. Centered passage window retains preceding context (e.g. table header before row).
     let filler = "assistant: Unrelated logistics update line.\n".repeat(40);
-    let schedule = format!(
-        "{filler}Day | Morning Shift | Afternoon Shift\nSunday | Open | Nadia\n{filler}"
-    );
-    let excerpt = extract_focused_passage(
-        "Which shift does Nadia work on Sunday?",
-        &schedule,
-        240,
-    );
+    let schedule =
+        format!("{filler}Day | Morning Shift | Afternoon Shift\nSunday | Open | Nadia\n{filler}");
+    let excerpt = extract_focused_passage("Which shift does Nadia work on Sunday?", &schedule, 240);
     assert!(excerpt.contains("Day | Morning Shift | Afternoon Shift"));
     assert!(excerpt.contains("Sunday | Open | Nadia"));
 
@@ -1452,13 +1459,17 @@ fn parent_passage_expansion_and_temporal_date_alignment_work() {
     // surrounding turns on both sides within max_chars.
     let mut lines = Vec::new();
     for i in 1..=30 {
-        lines.push(format!("user: Session turn {i} discussing routine topic {i}."));
+        lines.push(format!(
+            "user: Session turn {i} discussing routine topic {i}."
+        ));
     }
     lines.push("user: Context lead-in right before the important medical detail.".to_owned());
     lines.push("user: I have a mild lumbar disc strain from weightlifting.".to_owned());
     lines.push("assistant: Let's prioritize low-impact core mobility exercises.".to_owned());
     for i in 34..=60 {
-        lines.push(format!("user: Later turn {i} wrapping up the conversation."));
+        lines.push(format!(
+            "user: Later turn {i} wrapping up the conversation."
+        ));
     }
     let parent = lines.join("\n");
     let sub_chunk = "user: I have a mild lumbar disc strain from weightlifting.";
@@ -1707,8 +1718,230 @@ async fn iterative_bridge_resolves_two_hop_chain_and_http_extractor_distills_fac
         .unwrap();
     assert_eq!(extracted.facts.len(), 1);
     assert_eq!(extracted.facts[0].category, "plant");
-    assert!(extracted.format_facts_block("2025-05-01").unwrap().contains("[plant]"));
-    assert!(extracted.format_traits_block("2025-05-01").unwrap().contains("gallstone"));
+    assert!(
+        extracted
+            .format_facts_block("2025-05-01")
+            .unwrap()
+            .contains("[plant]")
+    );
+    assert!(
+        extracted
+            .format_traits_block("2025-05-01")
+            .unwrap()
+            .contains("gallstone")
+    );
 
     handle.abort();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn cross_project_multi_space_recall_hydration_and_isolation() {
+    use opensecond_memory::MemoryPipeline;
+    use opensecond_memory::store::now_unix_secs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("cross_project.db");
+
+    // Seed facts across personal, engineering, proj:alpha, proj:beta, and restricted client:secret.
+    {
+        let mut seed = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+        seed.remember(RememberRequest {
+            space: Some("personal".to_owned()),
+            title: Some("Coffee preference".to_owned()),
+            value: "Owner prefers oat milk flat whites without sugar".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        seed.remember(RememberRequest {
+            space: Some("engineering".to_owned()),
+            title: Some("Deployment gateway".to_owned()),
+            value: "Nebula gateway uses mTLS on port 9443 across every service".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        seed.remember(RememberRequest {
+            space: Some("proj:alpha".to_owned()),
+            title: Some("Alpha Nebula config".to_owned()),
+            value: "Project Alpha routes checkout traffic through Nebula gateway".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        seed.remember(RememberRequest {
+            space: Some("proj:beta".to_owned()),
+            title: Some("Beta Nebula telemetry".to_owned()),
+            value: "Project Beta exports Nebula gateway latency histograms to Prometheus"
+                .to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        seed.remember(RememberRequest {
+            space: Some("client:secret".to_owned()),
+            title: Some("Client NDA Nebula key".to_owned()),
+            value: "Top secret Nebula client token MUST NEVER LEAK".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+
+    // Reopen on-disk DB with extended multi-Space read policy (proj:beta is read-only) and SOTA pipeline.
+    let policy = AccessPolicy::from_extended_flags(
+        &[
+            "personal".to_owned(),
+            "engineering".to_owned(),
+            "proj:alpha".to_owned(),
+        ],
+        &["proj:beta".to_owned()],
+        Some("proj:alpha"),
+        false,
+    )
+    .unwrap();
+    let mut engine = MemoryEngine::open(&db, policy, None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem_with_abstention());
+
+    // Omitting space searches across all 4 allowed Spaces and NEVER leaks client:secret.
+    let resp = engine
+        .recall(RecallRequest {
+            query: "Nebula gateway".to_owned(),
+            active_space: Some("proj:alpha".to_owned()),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!resp.abstained);
+    let spaces_hit: Vec<&str> = resp.hits.iter().map(|h| h.fact.space.as_str()).collect();
+    assert!(spaces_hit.contains(&"engineering"), "got {spaces_hit:?}");
+    assert!(spaces_hit.contains(&"proj:alpha"), "got {spaces_hit:?}");
+    assert!(spaces_hit.contains(&"proj:beta"), "got {spaces_hit:?}");
+    assert!(
+        !spaces_hit.contains(&"client:secret"),
+        "restricted Space leaked: {spaces_hit:?}"
+    );
+
+    // Default writes land in --write-space (proj:alpha), and writes to read-only proj:beta are refused.
+    let written = engine
+        .remember(RememberRequest {
+            title: Some("Alpha canary".to_owned()),
+            value: "Canary deployment rolls out at 10 percent first".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(written.fact.space, "proj:alpha");
+    assert!(
+        engine
+            .remember(RememberRequest {
+                space: Some("proj:beta".to_owned()),
+                value: "Should fail on read-only Space".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+
+    // Forget-Everywhere scrubs the canary fact across the SOTA pipeline.
+    engine
+        .forget_at(
+            ForgetRequest {
+                space: Some("proj:alpha".to_owned()),
+                fact_id: written.fact.id.clone(),
+                reason: Some("test scrub".to_owned()),
+            },
+            now_unix_secs(),
+        )
+        .unwrap();
+    let after_forget = engine
+        .recall(RecallRequest {
+            query: "Canary deployment 10 percent".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        after_forget
+            .hits
+            .iter()
+            .all(|h| h.fact.id != written.fact.id),
+        "forgotten fact must never reappear"
+    );
+}
+
+#[tokio::test]
+async fn ingest_write_gate_dedup_and_idempotent_markdown_import() {
+    use opensecond_memory::types::{IngestRequest, WriteGateAction};
+
+    let mut engine = MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap();
+
+    // 1. Ingest twice -> second call deduplicates via semantic write-gate (NOOP).
+    let text = "- Always run cargo clippy with warnings denied before merging.\n- Decided to standardize all services on Rust edition 2024.";
+    let first = engine
+        .ingest_text(
+            IngestRequest {
+                space: Some("engineering".to_owned()),
+                text: text.to_owned(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.extracted, 2);
+    assert_eq!(first.stored, 2);
+    assert_eq!(first.skipped_noop, 0);
+
+    let second = engine
+        .ingest_text(
+            IngestRequest {
+                space: Some("engineering".to_owned()),
+                text: text.to_owned(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.stored, 0);
+    assert_eq!(second.skipped_noop, 2);
+    assert!(
+        second
+            .decisions
+            .iter()
+            .all(|d| d.action == WriteGateAction::Noop)
+    );
+
+    // 2. Idempotent markdown directory import skips secret-like filenames.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("architecture.md"),
+        "# Microkernel\nThe server stays a thin microkernel with external plugins.\n## Spaces\nStrict Space boundaries isolate private context.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("prod_secrets.md"),
+        "# Secrets\nAPI_KEY=should_never_be_imported_into_memory\n",
+    )
+    .unwrap();
+
+    let imp1 = engine
+        .import_markdown_path(dir.path(), Some("engineering"), false)
+        .await
+        .unwrap();
+    assert_eq!(imp1.files_scanned, 1);
+    assert_eq!(imp1.files_skipped, 1);
+    assert_eq!(imp1.stored, 2);
+    assert_eq!(imp1.skipped_noop, 0);
+
+    let imp2 = engine
+        .import_markdown_path(dir.path(), Some("engineering"), false)
+        .await
+        .unwrap();
+    assert_eq!(imp2.stored, 0);
+    assert_eq!(imp2.skipped_noop, 2);
 }
