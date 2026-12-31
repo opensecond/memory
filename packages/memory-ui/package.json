@@ -1,0 +1,50 @@
+{
+  "name": "@opensecond/memory-ui",
+  "version": "0.1.0",
+  "description": "Importable, CSS-isolated, multi-framework UI component library for opensecond-memory (Preact/ESM, React 18/19, and Web Components) featuring MemoryStudio, Living Map, Ask/Recall, Memory Cards, Reader, Composer, and Pipeline controls.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./react": {
+      "types": "./src/react.d.ts",
+      "import": "./src/react.js"
+    },
+    "./elements": {
+      "types": "./src/elements.d.ts",
+      "import": "./src/elements.js"
+    },
+    "./styles.css": "./src/styles/styles.css",
+    "./fonts.css": "./src/styles/fonts.css"
+  },
+  "files": [
+    "src/**/*",
+    "!src/styles/source/**",
+    "README.md"
+  ],
+  "dependencies": {
+    "@opensecond/memory-client": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opensecond/memory.git",
+    "directory": "packages/memory-ui"
+  }
+}

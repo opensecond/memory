@@ -8,3 +8,5 @@
 *.db-shm
 __pycache__/
 *.pyc
+node_modules/
+examples/*/dist/

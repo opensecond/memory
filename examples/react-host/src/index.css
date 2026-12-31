@@ -1,0 +1,13 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "@opensecond/memory-ui/fonts.css";
+@import "@opensecond/memory-ui/styles.css";
+
+/* Host brand theming: override `--osm-*` tokens on `.acme-branded` without touching global styles. */
+.acme-branded {
+  --osm-accent: #4f46e5;
+  --osm-cta: #4f46e5;
+  --osm-cta-dark: #818cf8;
+  --osm-on-cta-dark: #0f172a;
+  --osm-radius: 16px;
+}
