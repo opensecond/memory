@@ -143,8 +143,11 @@ pub enum Commands {
     /// Run the MCP server over newline-delimited stdio JSON-RPC 2.0.
     Mcp,
 
-    /// Run the Streamable HTTP MCP server exposing `/mcp` and `/health`.
+    /// Run the Streamable HTTP MCP server & embedded standalone Web UI (`/`, `/mcp`, `/health`).
     Serve(ServeArgs),
+
+    /// Launch the embedded standalone Web UI (`http://127.0.0.1:8742/`) and open it in a browser.
+    Ui(UiArgs),
 
     /// Store a fact with provenance grounding, belief revision, and FSRS-5 scheduling.
     Remember(RememberArgs),
@@ -194,6 +197,26 @@ pub struct ServeArgs {
     /// Optional Bearer authentication secret required on `/mcp`.
     #[arg(long, env = "OPENSECOND_MEMORY_TOKEN")]
     pub token: Option<String>,
+}
+
+/// Arguments for `ui`.
+#[derive(Debug, Args)]
+pub struct UiArgs {
+    /// Address and port to bind (`127.0.0.1:8742` by default).
+    #[arg(
+        long,
+        env = "OPENSECOND_MEMORY_LISTEN",
+        default_value = "127.0.0.1:8742"
+    )]
+    pub listen: SocketAddr,
+
+    /// Optional Bearer authentication secret required on `/mcp` and `/api/*`.
+    #[arg(long, env = "OPENSECOND_MEMORY_TOKEN")]
+    pub token: Option<String>,
+
+    /// Do not automatically open the system web browser on startup.
+    #[arg(long)]
+    pub no_open: bool,
 }
 
 /// Arguments for `remember`.
@@ -657,6 +680,22 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             serve_stdio(&mut server).await?;
         }
         Commands::Serve(args) => {
+            let server = McpServer::new(engine);
+            let health = HealthInfo::from_server(&server);
+            serve_http(
+                args.listen,
+                Arc::new(Mutex::new(server)),
+                args.token,
+                health,
+            )
+            .await?;
+        }
+        Commands::Ui(args) => {
+            let url = format!("http://{}/", args.listen);
+            println!("OpenSecond Memory Studio -> {url}");
+            if !args.no_open {
+                open_in_browser(&url);
+            }
             let server = McpServer::new(engine);
             let health = HealthInfo::from_server(&server);
             serve_http(
@@ -1152,6 +1191,17 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
     }
 
     Ok(())
+}
+
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
 }
 
 fn read_stdin_to_string() -> Result<String, MemoryError> {

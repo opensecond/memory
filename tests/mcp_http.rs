@@ -181,5 +181,126 @@ async fn streamable_http_auth_health_and_mcp_roundtrip() {
         .unwrap();
     assert_eq!(del_resp.status(), 204);
 
+    // Embedded standalone Web UI (GET /) + authenticated JSON API roundtrip.
+    let ui_html = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(ui_html.status(), 200);
+    let html_body = ui_html.text().await.unwrap();
+    assert!(html_body.contains("OpenSecond Memory Studio"));
+
+    // /api/* enforces the exact same Bearer token check as /mcp.
+    let unauth_api = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_api.status(), 401);
+
+    let ov: Value = client
+        .get(format!("{base}/api/overview"))
+        .bearer_auth("secret-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ov["totals"]["active_facts"], 1);
+
+    // Create a second fact via UI API, pin it, link it in the graph, recall, toggle module mode, and forget.
+    let created: Value = client
+        .post(format!("{base}/api/facts"))
+        .bearer_auth("secret-token")
+        .json(&json!({
+            "space": "personal",
+            "title": "UI Graph Target",
+            "value": "Standalone Memory Studio renders an interactive knowledge graph",
+            "category": "architecture",
+            "pinned": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fact_id = created["fact"]["id"].as_str().unwrap().to_owned();
+
+    let pinned: Value = client
+        .post(format!("{base}/api/facts/pin"))
+        .bearer_auth("secret-token")
+        .json(&json!({ "space": "personal", "fact_id": fact_id, "pinned": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pinned["pinned"], true);
+
+    let graph: Value = client
+        .get(format!("{base}/api/graph?space=personal"))
+        .bearer_auth("secret-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(graph["nodes"].as_array().unwrap().len() >= 2);
+
+    let ui_recall: Value = client
+        .post(format!("{base}/api/recall"))
+        .bearer_auth("secret-token")
+        .json(&json!({ "space": "personal", "query": "interactive knowledge graph" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(ui_recall["elapsed_ms"].as_f64().is_some());
+    assert!(
+        ui_recall["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["fact"]["id"] == fact_id)
+    );
+
+    let mod_toggle: Value = client
+        .post(format!("{base}/api/modules/mode"))
+        .bearer_auth("secret-token")
+        .json(&json!({ "module_id": "concept_graph", "mode": "shadow" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mod_toggle["mode"], "shadow");
+
+    let forgotten: Value = client
+        .post(format!("{base}/api/forget"))
+        .bearer_auth("secret-token")
+        .json(&json!({ "space": "personal", "fact_id": fact_id }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(forgotten["fact_id"], fact_id);
+
+    let setup_resp: Value = client
+        .get(format!("{base}/api/setup"))
+        .bearer_auth("secret-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(setup_resp["clients"].as_array().unwrap().len(), 6);
+
     handle.abort();
 }

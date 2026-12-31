@@ -231,9 +231,16 @@ opensecond-memory serve \
 ```
 
 Endpoints:
+- `GET /` — **Embedded Standalone Web UI ("OpenSecond Memory Studio")** with Overview & Attention Inbox, interactive Canvas Knowledge Graph explorer, Recall Playground with score breakdown, Memory Vault & Belief History, live `MemoryPipeline` `Off | Shadow | Active` controls, and 1-click client setup snippets (zero external CDN/Node deps).
 - `POST /mcp` — JSON-RPC 2.0 Streamable HTTP endpoint (supports single messages & batch arrays; emits `Mcp-Session-Id`).
 - `GET /health` — Unauthenticated liveness & policy snapshot (`status`, `service`, `version`, `readonly`, `allowed_spaces`).
 - `DELETE /mcp` — Ends a client session (`204 No Content`).
+
+Launch the standalone UI directly in your browser:
+
+```bash
+opensecond-memory --pipeline sota --read-spaces '*' ui
+```
 
 Generate an HTTP client snippet with:
 

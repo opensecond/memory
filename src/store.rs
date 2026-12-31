@@ -2763,6 +2763,103 @@ impl MemoryEngine {
         Ok(out)
     }
 
+    /// Returns all visible Spaces permitted by this engine's [`AccessPolicy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] on SQLite query failure.
+    pub fn visible_spaces(&self) -> Result<Vec<String>, MemoryError> {
+        let db_spaces = self.list_db_spaces()?;
+        Ok(self.policy.filter_visible_spaces(db_spaces))
+    }
+
+    /// Lists facts inside one permitted Space filtered by lifecycle status (`active`,
+    /// `superseded`, `contested`, `retracted`, `held`, or `all`) and optional category.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space, unknown status, or SQLite failure.
+    pub fn list_facts(
+        &self,
+        space_opt: Option<&str>,
+        status_filter: Option<&str>,
+        category_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<FactRecord>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(200);
+        let status_norm = status_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("active")
+            .to_ascii_lowercase();
+        if !matches!(
+            status_norm.as_str(),
+            "active" | "superseded" | "contested" | "retracted" | "held" | "all"
+        ) {
+            return Err(MemoryError::InvalidInput(format!(
+                "unknown status filter '{status_norm}'"
+            )));
+        }
+        let mut out = Vec::new();
+        if status_norm == "all" {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                        evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                        valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+                 FROM facts WHERE space = ?1
+                 ORDER BY pinned DESC, updated_at DESC, id ASC
+                 LIMIT ?2",
+            )?;
+            for row in stmt.query_map(params![space, cap], row_to_fact)? {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                        evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                        valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+                 FROM facts WHERE space = ?1 AND status = ?2
+                 ORDER BY pinned DESC, updated_at DESC, id ASC
+                 LIMIT ?3",
+            )?;
+            for row in stmt.query_map(params![space, status_norm, cap], row_to_fact)? {
+                out.push(row?);
+            }
+        }
+        if let Some(cat) = category_filter.map(str::trim).filter(|c| !c.is_empty()) {
+            out.retain(|f| f.category.eq_ignore_ascii_case(cat));
+        }
+        Ok(out)
+    }
+
+    /// Pins or unpins an active fact inside a writable Space.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, missing fact, or SQLite error.
+    pub fn set_fact_pinned(
+        &mut self,
+        space_opt: Option<&str>,
+        fact_id: &str,
+        pinned: bool,
+    ) -> Result<FactRecord, MemoryError> {
+        let space = self.policy.resolve_write_space(space_opt)?;
+        let now = now_unix_secs();
+        let changed = self.conn.execute(
+            "UPDATE facts SET pinned = ?1, updated_at = ?2 WHERE space = ?3 AND id = ?4",
+            params![i64::from(pinned), now, space, fact_id.trim()],
+        )?;
+        if changed == 0 {
+            return Err(MemoryError::NotFound(format!(
+                "fact '{}' not found in space '{space}'",
+                fact_id.trim()
+            )));
+        }
+        self.get_fact_raw(&space, fact_id.trim())?
+            .ok_or_else(|| MemoryError::NotFound(format!("fact '{}' not found", fact_id.trim())))
+    }
+
     fn count_facts(&self, space: &str, status: &str) -> Result<usize, MemoryError> {
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = ?2",

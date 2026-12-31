@@ -1,0 +1,1532 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>OpenSecond Memory Studio</title>
+<style>
+  :root {
+    --bg: #0a0d14;
+    --bg-elev: #111622;
+    --bg-card: #151b2a;
+    --bg-hover: #1b2336;
+    --border: rgba(255,255,255,0.08);
+    --border-strong: rgba(255,255,255,0.16);
+    --text: #eef2f9;
+    --text-muted: #9aa5bc;
+    --text-dim: #68738c;
+    --accent: #6366f1;
+    --accent-soft: rgba(99,102,241,0.16);
+    --emerald: #10b981;
+    --emerald-soft: rgba(16,185,129,0.15);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245,158,11,0.16);
+    --rose: #f43f5e;
+    --rose-soft: rgba(244,63,94,0.16);
+    --cyan: #06b6d4;
+    --cyan-soft: rgba(6,182,212,0.15);
+    --violet: #a855f7;
+    --radius: 12px;
+    --radius-sm: 8px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: #818cf8; text-decoration: none; }
+  .app { display: grid; grid-template-columns: 248px 1fr; height: 100vh; overflow: hidden; }
+  /* Sidebar */
+  .sidebar { background: var(--bg-elev); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 18px 14px; gap: 16px; overflow-y: auto; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, #6366f1, #06b6d4); display: grid; place-items: center; font-weight: 700; font-size: 14px; color: #fff; box-shadow: 0 4px 16px rgba(99,102,241,0.35); }
+  .brand-title { font-weight: 650; font-size: 14.5px; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 11px; color: var(--text-dim); }
+  .space-picker { padding: 0 4px; }
+  .space-picker label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); margin-bottom: 6px; padding-left: 4px; }
+  .space-picker select { width: 100%; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; outline: none; cursor: pointer; }
+  .space-picker select:focus { border-color: var(--accent); }
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 9px 11px; cursor: pointer; color: var(--text-muted); text-align: left; transition: all 0.14s ease; }
+  .nav-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .nav-btn.active { background: var(--accent-soft); border-color: rgba(99,102,241,0.35); color: #fff; font-weight: 550; }
+  .nav-left { display: flex; align-items: center; gap: 9px; }
+  .nav-badge { font-size: 11px; font-family: var(--font-mono); padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,0.07); color: var(--text-muted); }
+  .nav-badge.warn { background: var(--amber-soft); color: #fbbf24; }
+  .sidebar-footer { margin-top: auto; border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .status-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-muted); font-family: var(--font-mono); }
+  .pill.ok { border-color: rgba(16,185,129,0.35); background: var(--emerald-soft); color: #34d399; }
+  .pill.warn { border-color: rgba(245,158,11,0.35); background: var(--amber-soft); color: #fbbf24; }
+  .pill.danger { border-color: rgba(244,63,94,0.35); background: var(--rose-soft); color: #fb7185; }
+  .pill.info { border-color: rgba(6,182,212,0.35); background: var(--cyan-soft); color: #22d3ee; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  /* Main */
+  .main { display: flex; flex-direction: column; overflow: hidden; }
+  .topbar { height: 58px; border-bottom: 1px solid var(--border); background: rgba(17,22,34,0.85); backdrop-filter: blur(10px); display: flex; align-items: center; justify-content: space-between; padding: 0 22px; gap: 14px; flex-shrink: 0; }
+  .topbar-title { font-size: 15.5px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  .topbar-actions { display: flex; align-items: center; gap: 8px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 13px; border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--bg-card); color: var(--text); cursor: pointer; font-size: 13px; font-weight: 500; transition: all 0.14s ease; }
+  .btn:hover { background: var(--bg-hover); border-color: rgba(255,255,255,0.25); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: #4f46e5; border-color: #4f46e5; }
+  .btn-danger { background: var(--rose-soft); border-color: rgba(244,63,94,0.4); color: #fda4af; }
+  .btn-danger:hover { background: rgba(244,63,94,0.28); }
+  .btn-sm { padding: 4px 9px; font-size: 12px; }
+  .content { flex: 1; overflow-y: auto; padding: 22px; }
+  .content.flush { padding: 0; overflow: hidden; display: flex; }
+  /* Cards & Grids */
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .kpi-label { font-size: 11.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+  .kpi-val { font-size: 24px; font-weight: 680; margin-top: 4px; font-family: var(--font-mono); letter-spacing: -0.02em; }
+  .kpi-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+  .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 10px; }
+  .section-head h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+  .card-title { font-weight: 600; font-size: 13.5px; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .empty { color: var(--text-dim); font-size: 13px; padding: 14px 0; text-align: center; }
+  .item-list { display: flex; flex-direction: column; gap: 9px; }
+  .item { background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 11px 13px; transition: border-color 0.14s ease; }
+  .item:hover { border-color: var(--border-strong); }
+  .item-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .item-title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+  .item-body { color: var(--text-muted); font-size: 13px; margin-top: 5px; white-space: pre-wrap; word-break: break-word; }
+  .item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 11.5px; color: var(--text-dim); font-family: var(--font-mono); }
+  .tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-family: var(--font-mono); background: rgba(255,255,255,0.06); color: var(--text-muted); }
+  .tag.space { background: var(--accent-soft); color: #a5b4fc; }
+  .tag.pinned { background: var(--amber-soft); color: #fcd34d; }
+  .tag.solid { background: var(--emerald-soft); color: #34d399; }
+  .tag.fading { background: var(--amber-soft); color: #fbbf24; }
+  .tag.due { background: var(--rose-soft); color: #fb7185; }
+  .tag.new { background: var(--cyan-soft); color: #22d3ee; }
+  /* Spaces Grid */
+  .spaces-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .space-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; cursor: pointer; transition: all 0.14s ease; }
+  .space-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .space-card.selected { border-color: var(--accent); background: rgba(99,102,241,0.1); }
+  .space-name { font-weight: 650; font-family: var(--font-mono); font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
+  .space-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .space-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; font-size: 11.5px; color: var(--text-muted); }
+  .space-stats strong { display: block; color: var(--text); font-family: var(--font-mono); font-size: 14px; }
+  /* Graph View */
+  .graph-shell { position: relative; flex: 1; display: flex; overflow: hidden; background: radial-gradient(circle at 35% 30%, #13192b 0%, #0a0d14 70%); }
+  .graph-canvas { flex: 1; width: 100%; height: 100%; display: block; cursor: grab; }
+  .graph-canvas:active { cursor: grabbing; }
+  .graph-toolbar { position: absolute; top: 14px; left: 14px; display: flex; flex-wrap: wrap; gap: 7px; align-items: center; background: rgba(17,22,34,0.88); backdrop-filter: blur(10px); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; z-index: 4; }
+  .graph-toolbar input, .graph-toolbar select { background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 12.5px; outline: none; }
+  .graph-legend { position: absolute; bottom: 14px; left: 14px; display: flex; flex-wrap: wrap; gap: 10px; background: rgba(17,22,34,0.86); backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 11px; font-size: 11.5px; color: var(--text-muted); z-index: 4; }
+  .graph-drawer { width: 370px; max-width: 44vw; border-left: 1px solid var(--border); background: var(--bg-elev); padding: 16px; overflow-y: auto; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+  .graph-drawer.hidden { display: none; }
+  /* Recall Playground */
+  .recall-bar { display: flex; flex-wrap: wrap; gap: 8px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 14px; }
+  .recall-bar input[type="text"] { flex: 1; min-width: 240px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 9px 12px; outline: none; }
+  .recall-bar input[type="text"]:focus { border-color: var(--accent); }
+  .recall-bar select, .recall-bar input[type="number"] { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 9px; outline: none; }
+  .score-bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin-top: 9px; }
+  .score-metric { background: rgba(255,255,255,0.03); border-radius: 6px; padding: 5px 8px; }
+  .score-metric-head { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--text-dim); font-family: var(--font-mono); }
+  .bar-track { height: 4px; background: rgba(255,255,255,0.08); border-radius: 99px; margin-top: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 99px; background: var(--accent); }
+  /* Tabs & Filters */
+  .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .tab { background: transparent; border: 1px solid transparent; padding: 6px 12px; border-radius: var(--radius-sm); color: var(--text-muted); cursor: pointer; font-size: 13px; }
+  .tab:hover { background: var(--bg-hover); color: var(--text); }
+  .tab.active { background: var(--accent-soft); border-color: rgba(99,102,241,0.35); color: #fff; font-weight: 550; }
+  .filter-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
+  .filter-row input, .filter-row select { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 7px 10px; outline: none; }
+  /* Pipeline Mode Pills */
+  .mode-group { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+  .mode-btn { border: none; background: transparent; color: var(--text-dim); padding: 4px 9px; font-size: 11px; font-family: var(--font-mono); cursor: pointer; text-transform: uppercase; }
+  .mode-btn.active.active-mode { background: var(--emerald-soft); color: #34d399; font-weight: 600; }
+  .mode-btn.active.shadow-mode { background: var(--amber-soft); color: #fbbf24; font-weight: 600; }
+  .mode-btn.active.off-mode { background: var(--rose-soft); color: #fb7185; font-weight: 600; }
+  /* Modal */
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(5,7,12,0.72); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 40; padding: 16px; }
+  .modal-backdrop.open { display: flex; }
+  .modal { width: 580px; max-width: 100%; max-height: 90vh; overflow-y: auto; background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 14px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }
+  .modal h3 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+  .field label { font-size: 11.5px; color: var(--text-muted); }
+  .field input, .field select, .field textarea { background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; outline: none; }
+  .field textarea { min-height: 96px; resize: vertical; }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+  pre.code { background: #070a10; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 11px; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; color: #cbd5e1; margin: 6px 0 0; }
+  .toast { position: fixed; right: 20px; bottom: 20px; background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 10px 14px; font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.5); z-index: 60; opacity: 0; pointer-events: none; transform: translateY(8px); transition: all 0.18s ease; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-color: rgba(244,63,94,0.55); color: #fda4af; }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">M</div>
+      <div>
+        <div class="brand-title">Memory Studio</div>
+        <div class="brand-sub">opensecond-memory</div>
+      </div>
+    </div>
+
+    <div class="space-picker">
+      <label for="spaceSelect">Active Scope</label>
+      <select id="spaceSelect">
+        <option value="*">* All Spaces</option>
+      </select>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-btn active" data-view="overview"><span class="nav-left"><span>Overview</span></span><span class="nav-badge" id="badgeAttention">0</span></button>
+      <button class="nav-btn" data-view="graph"><span class="nav-left"><span>Knowledge Graph</span></span><span class="nav-badge" id="badgeGraph">0</span></button>
+      <button class="nav-btn" data-view="recall"><span class="nav-left"><span>Recall Playground</span></span><span class="nav-badge">SOTA</span></button>
+      <button class="nav-btn" data-view="vault"><span class="nav-left"><span>Memory Vault</span></span><span class="nav-badge" id="badgeVault">0</span></button>
+      <button class="nav-btn" data-view="pipeline"><span class="nav-left"><span>Pipeline &amp; Clients</span></span><span class="nav-badge" id="badgePipeline">0</span></button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="status-pills" id="statusPills">
+        <span class="pill"><span class="dot"></span>Connecting…</span>
+      </div>
+      <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono)" id="mcpEndpointLabel">/mcp</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title" id="pageTitle">Overview &amp; Attention</div>
+      <div class="topbar-actions">
+        <button class="btn" id="btnRefresh">Refresh</button>
+        <button class="btn" id="btnOpenIngest">Ingest Note</button>
+        <button class="btn btn-primary" id="btnOpenRemember">+ Remember</button>
+      </div>
+    </header>
+    <div class="content" id="content"></div>
+  </main>
+</div>
+
+<!-- Capture / Ingest Modal -->
+<div class="modal-backdrop" id="captureModal">
+  <div class="modal">
+    <h3>
+      <span id="captureModalTitle">Remember Fact</span>
+      <button class="btn btn-sm" id="btnCloseCapture">Close</button>
+    </h3>
+    <div class="tabs" id="captureTabs">
+      <button class="tab active" data-ctab="remember">Remember Fact</button>
+      <button class="tab" data-ctab="ingest">Ingest + Write-Gate</button>
+      <button class="tab" data-ctab="lesson">Log Lesson</button>
+    </div>
+    <div id="captureBody"></div>
+  </div>
+</div>
+
+<!-- Auth Modal -->
+<div class="modal-backdrop" id="authModal">
+  <div class="modal" style="width:420px">
+    <h3>Bearer Token Required</h3>
+    <p style="color:var(--text-muted);margin-top:0">This `opensecond-memory` server enforces Bearer token authentication. Enter the token to unlock the UI for this browser tab.</p>
+    <div class="field">
+      <label for="tokenInput">OPENSECOND_MEMORY_TOKEN</label>
+      <input type="password" id="tokenInput" placeholder="Paste bearer token…" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px">
+      <button class="btn btn-primary" id="btnSaveToken">Unlock Studio</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const SPACE_COLORS = ['#6366f1','#10b981','#06b6d4','#f59e0b','#a855f7','#ec4899','#14b8a6','#3b82f6'];
+  const HEALTH_COLORS = { solid: '#10b981', new: '#06b6d4', fading: '#f59e0b', due: '#f43f5e' };
+
+  const state = {
+    view: 'overview',
+    space: '*',
+    overview: null,
+    vaultTab: 'facts',
+    vaultStatus: 'active',
+    vaultQuery: '',
+    vaultFacts: [],
+    vaultLessons: [],
+    vaultHistory: [],
+    recallQuery: '',
+    recallResult: null,
+    recallActiveSpace: '',
+    recallLimit: 8,
+    recallHops: 2,
+    recallSuperseded: false,
+    graphData: null,
+    graphSelectedId: null,
+    graphColorBy: 'space',
+    graphSearch: '',
+    graphPaused: false,
+    setupData: null,
+    captureTab: 'remember',
+    ingestPreview: null,
+  };
+
+  let graphAnim = null;
+  let graphSim = null;
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const spaceColor = (sp) => {
+    let h = 0;
+    for (let i = 0; i < sp.length; i++) h = (h * 31 + sp.charCodeAt(i)) >>> 0;
+    return SPACE_COLORS[h % SPACE_COLORS.length];
+  };
+  const fmtTime = (secs) => {
+    if (!secs) return '—';
+    const d = new Date(secs * 1000);
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  };
+  const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+
+  function toast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 3200);
+  }
+
+  function authHeaders() {
+    const tok = sessionStorage.getItem('osm_token');
+    return tok ? { 'Authorization': `Bearer ${tok}` } : {};
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders(),
+        ...(opts.headers || {}),
+      },
+    });
+    if (res.status === 401) {
+      $('authModal').classList.add('open');
+      throw new Error('Authentication required');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function stopGraphLoop() {
+    if (graphAnim) { cancelAnimationFrame(graphAnim); graphAnim = null; }
+  }
+
+  async function refreshOverview() {
+    const q = state.space === '*' ? '' : `?space=${encodeURIComponent(state.space)}`;
+    state.overview = await api(`/api/overview${q}`);
+    renderChrome();
+  }
+
+  function renderChrome() {
+    const ov = state.overview;
+    if (!ov) return;
+    const sel = $('spaceSelect');
+    const prev = state.space;
+    const opts = ['<option value="*">* All Spaces</option>']
+      .concat(ov.spaces.map((s) => `<option value="${esc(s.space)}">${esc(s.space)} (${s.active_facts})</option>`));
+    sel.innerHTML = opts.join('');
+    sel.value = ov.spaces.some((s) => s.space === prev) ? prev : '*';
+    state.space = sel.value;
+
+    const attentionCount = (ov.attention.conflicts?.length || 0) + (ov.attention.fading_items?.length || 0) + (ov.attention.trial_lessons?.length || 0);
+    const bAtt = $('badgeAttention');
+    bAtt.textContent = attentionCount;
+    bAtt.className = 'nav-badge' + (attentionCount > 0 ? ' warn' : '');
+    $('badgeGraph').textContent = ov.totals.concepts;
+    $('badgeVault').textContent = ov.totals.active_facts;
+    const stageCount = (ov.manifest.ingest_stages?.length || 0) + (ov.manifest.primary_retrievers?.length || 0) + (ov.manifest.expansion_retrievers?.length || 0) + 3;
+    $('badgePipeline').textContent = stageCount;
+
+    const h = ov.health;
+    const pills = [
+      `<span class="pill ok"><span class="dot"></span>v${esc(h.version)}</span>`,
+      h.embeddings_enabled ? `<span class="pill info"><span class="dot"></span>Embeddings</span>` : `<span class="pill">Lexical Only</span>`,
+      h.reranker_enabled ? `<span class="pill ok"><span class="dot"></span>Stage-2 Rerank</span>` : '',
+      h.multi_space_read ? `<span class="pill info">Multi-Space</span>` : '',
+      h.readonly ? `<span class="pill warn">Read-Only</span>` : '',
+    ].filter(Boolean).join('');
+    $('statusPills').innerHTML = pills;
+    $('mcpEndpointLabel').textContent = `${location.origin}/mcp`;
+
+    const ro = Boolean(h.readonly);
+    $('btnOpenRemember').disabled = ro;
+    $('btnOpenIngest').disabled = ro;
+  }
+
+  async function renderView() {
+    stopGraphLoop();
+    const content = $('content');
+    content.className = state.view === 'graph' ? 'content flush' : 'content';
+    const titles = {
+      overview: 'Overview & Attention Inbox',
+      graph: 'Interactive Knowledge Graph',
+      recall: 'Recall Playground — See What Your Agents See',
+      vault: 'Memory Vault & Belief History',
+      pipeline: 'Pipeline Control & Client Setup',
+    };
+    $('pageTitle').textContent = titles[state.view] || 'Memory Studio';
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+
+    try {
+      if (!state.overview) await refreshOverview();
+      if (state.view === 'overview') renderOverview();
+      else if (state.view === 'graph') await renderGraph();
+      else if (state.view === 'recall') renderRecall();
+      else if (state.view === 'vault') await renderVault();
+      else if (state.view === 'pipeline') await renderPipeline();
+    } catch (err) {
+      if (err.message !== 'Authentication required') {
+        toast(err.message, true);
+      }
+    }
+  }
+
+  /* ================= OVERVIEW ================= */
+  function renderOverview() {
+    const ov = state.overview;
+    const t = ov.totals;
+    const ro = ov.health.readonly;
+    const conflicts = ov.attention.conflicts || [];
+    const fading = ov.attention.fading_items || [];
+    const trials = ov.attention.trial_lessons || [];
+
+    $('content').innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-label">Active Facts</div><div class="kpi-val">${t.active_facts}</div><div class="kpi-sub">across ${t.spaces} Space(s)</div></div>
+        <div class="kpi"><div class="kpi-label">Graph Nodes / Links</div><div class="kpi-val">${t.concepts} <span style="font-size:15px;color:var(--text-dim)">/ ${t.edges}</span></div><div class="kpi-sub">typed Zettelkasten edges</div></div>
+        <div class="kpi"><div class="kpi-label">Lessons</div><div class="kpi-val">${t.standing_lessons} <span style="font-size:15px;color:var(--amber)">+${t.trial_lessons}</span></div><div class="kpi-sub">standing + trial rules</div></div>
+        <div class="kpi"><div class="kpi-label">Open Conflicts</div><div class="kpi-val" style="color:${t.open_conflicts ? '#fb7185' : '#34d399'}">${t.open_conflicts}</div><div class="kpi-sub">AGM equal-authority slots</div></div>
+        <div class="kpi"><div class="kpi-label">FSRS-5 Due</div><div class="kpi-val" style="color:${t.due_items ? '#fbbf24' : '#34d399'}">${t.due_items}</div><div class="kpi-sub">items needing review</div></div>
+      </div>
+
+      <div class="section-head">
+        <h2>Needs Your Attention</h2>
+        <span style="font-size:12px;color:var(--text-dim)">Conflicts, fading FSRS-5 memories, and trial corrections waiting for promotion</span>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title"><span>Open Belief Conflicts</span><span class="tag ${conflicts.length ? 'due' : 'solid'}">${conflicts.length}</span></div>
+          ${conflicts.length === 0 ? `<div class="empty">No open belief conflicts — every slot has a clean winner.</div>` : `
+            <div class="item-list">
+              ${conflicts.map((c) => `
+                <div class="item">
+                  <div class="item-top"><span class="item-title">${esc(c.slot_key)}</span><span class="tag space">${esc(c.space)}</span></div>
+                  <div class="item-list" style="margin-top:8px">
+                    ${c.contenders.map((ct) => `
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:rgba(255,255,255,0.03);border-radius:6px">
+                        <div style="font-size:12.5px"><strong>${esc(ct.value)}</strong> <span class="tag">${esc(ct.authority)}</span></div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Trial Lessons to Review</span><span class="tag ${trials.length ? 'fading' : 'solid'}">${trials.length}</span></div>
+          ${trials.length === 0 ? `<div class="empty">No pending trial lessons.</div>` : `
+            <div class="item-list">
+              ${trials.map((l) => `
+                <div class="item">
+                  <div class="item-top">
+                    <div class="item-title">#${l.lesson_id} ${esc(l.rule)}</div>
+                    <span class="tag space">${esc(l.space)}</span>
+                  </div>
+                  ${l.wrong ? `<div class="item-body">Context: ${esc(l.wrong)}</div>` : ''}
+                  <div style="display:flex;gap:6px;margin-top:9px">
+                    <button class="btn btn-sm btn-primary" ${ro ? 'disabled' : ''} data-promote="${l.lesson_id}" data-space="${esc(l.space)}">Promote to Standing</button>
+                    <button class="btn btn-sm btn-danger" ${ro ? 'disabled' : ''} data-drop="${l.lesson_id}" data-space="${esc(l.space)}">Drop</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+
+      ${fading.length ? `
+        <div class="section-head"><h2>Fading &amp; Due Memories (FSRS-5)</h2></div>
+        <div class="card">
+          <div class="item-list">
+            ${fading.map((f) => `
+              <div class="item" style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                <div>
+                  <div class="item-title">${esc(f.title || f.item_id)}</div>
+                  <div class="item-meta">
+                    <span class="tag space">${esc(f.space)}</span>
+                    <span class="tag ${esc(f.health)}">${esc(f.health)} · R=${pct(f.retrievability)}</span>
+                    <span>stability=${f.stability_days != null ? f.stability_days.toFixed(1) + 'd' : '—'}</span>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button class="btn btn-sm btn-primary" ${ro ? 'disabled' : ''} data-boost="${esc(f.item_id)}" data-space="${esc(f.space)}">Boost</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="section-head">
+        <h2>Spaces</h2>
+        <span style="font-size:12px;color:var(--text-dim)">Click a Space to filter every view</span>
+      </div>
+      <div class="spaces-grid">
+        <div class="space-card ${state.space === '*' ? 'selected' : ''}" data-pick-space="*">
+          <div class="space-name"><span class="space-dot" style="background:linear-gradient(135deg,#6366f1,#10b981)"></span>* All Spaces</div>
+          <div class="space-stats">
+            <div><strong>${ov.spaces.reduce((a,s)=>a+s.active_facts,0)}</strong>facts</div>
+            <div><strong>${ov.spaces.reduce((a,s)=>a+s.concepts,0)}</strong>concepts</div>
+            <div><strong>${ov.spaces.reduce((a,s)=>a+s.active_lessons,0)}</strong>lessons</div>
+          </div>
+        </div>
+        ${ov.spaces.map((s) => `
+          <div class="space-card ${state.space === s.space ? 'selected' : ''}" data-pick-space="${esc(s.space)}">
+            <div class="space-name"><span class="space-dot" style="background:${spaceColor(s.space)}"></span>${esc(s.space)}</div>
+            <div class="space-stats">
+              <div><strong>${s.active_facts}</strong>facts</div>
+              <div><strong>${s.concepts}</strong>concepts</div>
+              <div><strong>${s.active_lessons}</strong>lessons</div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    $('content').querySelectorAll('[data-pick-space]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        state.space = el.dataset.pickSpace;
+        $('spaceSelect').value = state.space;
+        await refreshOverview();
+        renderOverview();
+      });
+    });
+    $('content').querySelectorAll('[data-promote]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        await api('/api/lessons/promote', { method: 'POST', body: JSON.stringify({ space: el.dataset.space, lesson_id: Number(el.dataset.promote) }) });
+        toast('Promoted lesson to standing rule');
+        await refreshOverview();
+        renderOverview();
+      });
+    });
+    $('content').querySelectorAll('[data-drop]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        await api('/api/lessons/drop', { method: 'POST', body: JSON.stringify({ space: el.dataset.space, lesson_id: Number(el.dataset.drop) }) });
+        toast('Dropped trial lesson');
+        await refreshOverview();
+        renderOverview();
+      });
+    });
+    $('content').querySelectorAll('[data-boost]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        await api('/api/review', { method: 'POST', body: JSON.stringify({ space: el.dataset.space, item_id: el.dataset.boost, outcome: 'boost' }) });
+        toast('Boosted FSRS-5 stability');
+        await refreshOverview();
+        renderOverview();
+      });
+    });
+  }
+
+  /* ================= INTERACTIVE GRAPH ================= */
+  async function renderGraph() {
+    const q = state.space === '*' ? '' : `?space=${encodeURIComponent(state.space)}`;
+    state.graphData = await api(`/api/graph${q}`);
+    const nodes = state.graphData.nodes || [];
+    const edges = state.graphData.edges || [];
+
+    $('content').innerHTML = `
+      <div class="graph-shell">
+        <div class="graph-toolbar">
+          <input type="text" id="graphSearch" placeholder="Highlight nodes…" value="${esc(state.graphSearch)}" />
+          <select id="graphColorBy">
+            <option value="space" ${state.graphColorBy === 'space' ? 'selected' : ''}>Color: Space</option>
+            <option value="health" ${state.graphColorBy === 'health' ? 'selected' : ''}>Color: FSRS-5 Health</option>
+          </select>
+          <button class="btn btn-sm" id="btnGraphFit">Fit View</button>
+          <button class="btn btn-sm" id="btnGraphPause">${state.graphPaused ? 'Resume' : 'Pause'}</button>
+          <span class="pill">${nodes.length} nodes · ${edges.length} edges</span>
+        </div>
+        <canvas class="graph-canvas" id="graphCanvas"></canvas>
+        <div class="graph-legend" id="graphLegend"></div>
+        <aside class="graph-drawer ${state.graphSelectedId ? '' : 'hidden'}" id="graphDrawer"></aside>
+      </div>
+    `;
+
+    const canvas = $('graphCanvas');
+    const ctx = canvas.getContext('2d');
+    const resize = () => {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const drawerW = $('graphDrawer').classList.contains('hidden') ? 0 : $('graphDrawer').offsetWidth;
+      const w = Math.max(300, rect.width - drawerW);
+      const h = Math.max(300, rect.height);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (graphSim) { graphSim.w = w; graphSim.h = h; }
+    };
+
+    // Build simulation graph keyed by space::concept_id
+    const keyOf = (sp, id) => `${sp}::${id}`;
+    const degree = new Map();
+    edges.forEach((e) => {
+      const a = keyOf(e.space, e.from_concept_id);
+      const b = keyOf(e.space, e.to_concept_id);
+      degree.set(a, (degree.get(a) || 0) + 1);
+      degree.set(b, (degree.get(b) || 0) + 1);
+    });
+
+    const spaceList = [...new Set(nodes.map((n) => n.space))];
+    const simNodes = nodes.map((n, i) => {
+      const spIdx = Math.max(0, spaceList.indexOf(n.space));
+      const angle = (i / Math.max(1, nodes.length)) * Math.PI * 2;
+      const radius = 120 + (i % 5) * 32;
+      const clusterAngle = (spIdx / Math.max(1, spaceList.length)) * Math.PI * 2;
+      const cx = spaceList.length > 1 ? Math.cos(clusterAngle) * 140 : 0;
+      const cy = spaceList.length > 1 ? Math.sin(clusterAngle) * 140 : 0;
+      const k = keyOf(n.space, n.concept_id);
+      return {
+        key: k,
+        data: n,
+        deg: degree.get(k) || 0,
+        r: Math.min(20, 7 + Math.sqrt(degree.get(k) || 0) * 3 + (n.pinned ? 3 : 0)),
+        x: cx + Math.cos(angle) * radius,
+        y: cy + Math.sin(angle) * radius,
+        vx: 0,
+        vy: 0,
+      };
+    });
+    const nodeMap = new Map(simNodes.map((n) => [n.key, n]));
+    const simEdges = edges
+      .map((e) => ({
+        data: e,
+        from: nodeMap.get(keyOf(e.space, e.from_concept_id)),
+        to: nodeMap.get(keyOf(e.space, e.to_concept_id)),
+      }))
+      .filter((e) => e.from && e.to);
+
+    graphSim = {
+      nodes: simNodes,
+      edges: simEdges,
+      w: 800,
+      h: 600,
+      camX: 0,
+      camY: 0,
+      zoom: 1,
+      hover: null,
+      dragNode: null,
+      panning: false,
+      lastX: 0,
+      lastY: 0,
+      moved: false,
+    };
+
+    resize();
+    renderGraphLegend(spaceList);
+    if (state.graphSelectedId) renderGraphDrawer();
+
+    const toWorld = (sx, sy) => ({
+      x: (sx - graphSim.w / 2) / graphSim.zoom + graphSim.camX,
+      y: (sy - graphSim.h / 2) / graphSim.zoom + graphSim.camY,
+    });
+
+    const hitTest = (sx, sy) => {
+      const p = toWorld(sx, sy);
+      for (let i = simNodes.length - 1; i >= 0; i--) {
+        const n = simNodes[i];
+        const dx = p.x - n.x, dy = p.y - n.y;
+        if (dx * dx + dy * dy <= (n.r + 5) * (n.r + 5)) return n;
+      }
+      return null;
+    };
+
+    canvas.addEventListener('mousedown', (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+      const hit = hitTest(sx, sy);
+      graphSim.lastX = sx; graphSim.lastY = sy; graphSim.moved = false;
+      if (hit) graphSim.dragNode = hit;
+      else graphSim.panning = true;
+    });
+    window.addEventListener('mousemove', (ev) => {
+      if (!graphSim || state.view !== 'graph') return;
+      const rect = canvas.getBoundingClientRect();
+      const sx = ev.clientX - rect.left, sy = ev.clientY - rect.top;
+      if (graphSim.dragNode) {
+        const p = toWorld(sx, sy);
+        graphSim.dragNode.x = p.x; graphSim.dragNode.y = p.y;
+        graphSim.dragNode.vx = 0; graphSim.dragNode.vy = 0;
+        graphSim.moved = true;
+      } else if (graphSim.panning) {
+        graphSim.camX -= (sx - graphSim.lastX) / graphSim.zoom;
+        graphSim.camY -= (sy - graphSim.lastY) / graphSim.zoom;
+        graphSim.lastX = sx; graphSim.lastY = sy;
+        graphSim.moved = true;
+      } else if (sx >= 0 && sy >= 0 && sx <= graphSim.w && sy <= graphSim.h) {
+        graphSim.hover = hitTest(sx, sy);
+        canvas.style.cursor = graphSim.hover ? 'pointer' : 'grab';
+      }
+    });
+    window.addEventListener('mouseup', () => {
+      if (!graphSim || state.view !== 'graph') return;
+      if (graphSim.dragNode && !graphSim.moved) {
+        state.graphSelectedId = graphSim.dragNode.key;
+        $('graphDrawer').classList.remove('hidden');
+        resize();
+        renderGraphDrawer();
+      } else if (graphSim.panning && !graphSim.moved) {
+        state.graphSelectedId = null;
+        $('graphDrawer').classList.add('hidden');
+        resize();
+      }
+      graphSim.dragNode = null;
+      graphSim.panning = false;
+    });
+    canvas.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+      graphSim.zoom = Math.max(0.25, Math.min(3.5, graphSim.zoom * factor));
+    }, { passive: false });
+
+    $('graphSearch').addEventListener('input', (e) => { state.graphSearch = e.target.value; });
+    $('graphColorBy').addEventListener('change', (e) => { state.graphColorBy = e.target.value; renderGraphLegend(spaceList); });
+    $('btnGraphPause').addEventListener('click', (e) => {
+      state.graphPaused = !state.graphPaused;
+      e.target.textContent = state.graphPaused ? 'Resume' : 'Pause';
+    });
+    $('btnGraphFit').addEventListener('click', () => {
+      graphSim.camX = 0; graphSim.camY = 0; graphSim.zoom = 1;
+    });
+
+    function stepPhysics() {
+      if (state.graphPaused || simNodes.length === 0) return;
+      const kRepel = 2600;
+      const kSpring = 0.015;
+      const restLen = 115;
+      for (let i = 0; i < simNodes.length; i++) {
+        const a = simNodes[i];
+        // gentle gravity toward cluster center
+        a.vx -= a.x * 0.0025;
+        a.vy -= a.y * 0.0025;
+        for (let j = i + 1; j < simNodes.length; j++) {
+          const b = simNodes[j];
+          let dx = b.x - a.x, dy = b.y - a.y;
+          const dist2 = dx * dx + dy * dy + 25;
+          const f = kRepel / dist2;
+          const dist = Math.sqrt(dist2);
+          dx /= dist; dy /= dist;
+          a.vx -= dx * f; a.vy -= dy * f;
+          b.vx += dx * f; b.vy += dy * f;
+        }
+      }
+      for (const e of simEdges) {
+        const dx = e.to.x - e.from.x, dy = e.to.y - e.from.y;
+        const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        const force = (dist - restLen) * kSpring;
+        const fx = (dx / dist) * force, fy = (dy / dist) * force;
+        e.from.vx += fx; e.from.vy += fy;
+        e.to.vx -= fx; e.to.vy -= fy;
+      }
+      for (const n of simNodes) {
+        if (n === graphSim.dragNode) continue;
+        n.vx *= 0.86; n.vy *= 0.86;
+        n.x += Math.max(-8, Math.min(8, n.vx));
+        n.y += Math.max(-8, Math.min(8, n.vy));
+      }
+    }
+
+    function draw() {
+      stepPhysics();
+      ctx.clearRect(0, 0, graphSim.w, graphSim.h);
+      ctx.save();
+      ctx.translate(graphSim.w / 2, graphSim.h / 2);
+      ctx.scale(graphSim.zoom, graphSim.zoom);
+      ctx.translate(-graphSim.camX, -graphSim.camY);
+
+      const needle = state.graphSearch.trim().toLowerCase();
+
+      // Edges
+      for (const e of simEdges) {
+        const isAdj = state.graphSelectedId && (e.from.key === state.graphSelectedId || e.to.key === state.graphSelectedId);
+        ctx.beginPath();
+        ctx.moveTo(e.from.x, e.from.y);
+        ctx.lineTo(e.to.x, e.to.y);
+        ctx.strokeStyle = isAdj ? 'rgba(129,140,248,0.85)' : 'rgba(148,163,184,0.22)';
+        ctx.lineWidth = isAdj ? 2 : 1;
+        ctx.stroke();
+
+        // Arrowhead
+        const ang = Math.atan2(e.to.y - e.from.y, e.to.x - e.from.x);
+        const ax = e.to.x - Math.cos(ang) * (e.to.r + 4);
+        const ay = e.to.y - Math.sin(ang) * (e.to.r + 4);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax - Math.cos(ang - 0.45) * 6, ay - Math.sin(ang - 0.45) * 6);
+        ctx.lineTo(ax - Math.cos(ang + 0.45) * 6, ay - Math.sin(ang + 0.45) * 6);
+        ctx.closePath();
+        ctx.fillStyle = isAdj ? '#818cf8' : 'rgba(148,163,184,0.38)';
+        ctx.fill();
+
+        if (isAdj || graphSim.zoom > 1.35) {
+          const mx = (e.from.x + e.to.x) / 2, my = (e.from.y + e.to.y) / 2;
+          ctx.font = '10px ui-monospace, monospace';
+          ctx.fillStyle = isAdj ? '#c7d2fe' : '#64748b';
+          ctx.textAlign = 'center';
+          ctx.fillText(e.data.kind, mx, my - 4);
+        }
+      }
+
+      // Nodes
+      for (const n of simNodes) {
+        const d = n.data;
+        const matches = !needle || d.title.toLowerCase().includes(needle) || d.concept_id.toLowerCase().includes(needle) || (d.value || '').toLowerCase().includes(needle);
+        const isSel = n.key === state.graphSelectedId;
+        const isHov = n === graphSim.hover;
+        const color = state.graphColorBy === 'health'
+          ? (HEALTH_COLORS[d.health] || '#6366f1')
+          : spaceColor(d.space);
+
+        ctx.globalAlpha = matches ? 1 : 0.18;
+        if (d.pinned || isSel) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, n.r + 4, 0, Math.PI * 2);
+          ctx.strokeStyle = isSel ? '#fff' : '#f59e0b';
+          ctx.lineWidth = isSel ? 2.2 : 1.5;
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        if (isHov) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        if (isSel || isHov || n.r >= 10 || graphSim.zoom >= 0.85) {
+          const label = d.title.length > 34 ? d.title.slice(0, 33) + '…' : d.title;
+          ctx.font = (isSel || isHov ? '600 11.5px ' : '500 10.5px ') + 'Inter, system-ui, sans-serif';
+          ctx.fillStyle = isSel || isHov ? '#ffffff' : '#cbd5e1';
+          ctx.textAlign = 'center';
+          ctx.fillText(label, n.x, n.y + n.r + 13);
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.restore();
+      if (simNodes.length === 0) {
+        ctx.fillStyle = '#68738c';
+        ctx.font = '14px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('No concepts in this Space yet. Remember a fact to grow the graph.', graphSim.w / 2, graphSim.h / 2);
+      }
+      graphAnim = requestAnimationFrame(draw);
+    }
+    graphAnim = requestAnimationFrame(draw);
+  }
+
+  function renderGraphLegend(spaceList) {
+    const leg = $('graphLegend');
+    if (!leg) return;
+    if (state.graphColorBy === 'health') {
+      leg.innerHTML = Object.entries(HEALTH_COLORS)
+        .map(([k, c]) => `<span style="display:inline-flex;align-items:center;gap:5px"><span class="space-dot" style="background:${c}"></span>${k}</span>`)
+        .join('') + `<span style="color:var(--text-dim)">· drag nodes · scroll to zoom</span>`;
+    } else {
+      leg.innerHTML = spaceList
+        .map((sp) => `<span style="display:inline-flex;align-items:center;gap:5px"><span class="space-dot" style="background:${spaceColor(sp)}"></span>${esc(sp)}</span>`)
+        .join('') + `<span style="color:var(--text-dim)">· gold ring = pinned · drag nodes · scroll to zoom</span>`;
+    }
+  }
+
+  function renderGraphDrawer() {
+    const drawer = $('graphDrawer');
+    if (!drawer || !graphSim) return;
+    const node = graphSim.nodes.find((n) => n.key === state.graphSelectedId);
+    if (!node) { drawer.classList.add('hidden'); return; }
+    const d = node.data;
+    const ro = state.overview?.health?.readonly;
+    const adjEdges = (state.graphData.edges || []).filter((e) => e.space === d.space && (e.from_concept_id === d.concept_id || e.to_concept_id === d.concept_id));
+    const peers = (state.graphData.nodes || []).filter((n) => n.space === d.space && n.concept_id !== d.concept_id);
+
+    drawer.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div>
+          <div style="font-weight:650;font-size:15px">${esc(d.title)}</div>
+          <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-dim);margin-top:2px;word-break:break-all">${esc(d.concept_id)}</div>
+        </div>
+        <button class="btn btn-sm" id="btnCloseDrawer">✕</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px">
+        <span class="tag space">${esc(d.space)}</span>
+        <span class="tag">${esc(d.category)}</span>
+        <span class="tag ${esc(d.health)}">${esc(d.health)} · R=${pct(d.retrievability)}</span>
+        ${d.authority ? `<span class="tag">${esc(d.authority)}</span>` : ''}
+        ${d.pinned ? `<span class="tag pinned">Pinned</span>` : ''}
+      </div>
+      <div class="card" style="padding:12px">
+        <div style="font-size:11px;color:var(--text-dim);text-transform:uppercase;margin-bottom:5px">Content</div>
+        <div style="font-size:13px;white-space:pre-wrap;word-break:break-word">${esc(d.value || d.intuition)}</div>
+        ${d.source ? `<div style="margin-top:8px;font-size:11px;font-family:var(--font-mono);color:var(--text-dim)">source: ${esc(d.source)}</div>` : ''}
+        ${d.slot_key ? `<div style="font-size:11px;font-family:var(--font-mono);color:var(--text-dim)">slot: ${esc(d.slot_key)}</div>` : ''}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">
+        ${d.fact_id ? `<button class="btn btn-sm" ${ro ? 'disabled' : ''} id="btnDrawerPin">${d.pinned ? 'Unpin' : 'Pin'}</button>` : ''}
+        <button class="btn btn-sm btn-primary" ${ro ? 'disabled' : ''} id="btnDrawerBoost">Boost FSRS-5</button>
+        ${d.fact_id ? `<button class="btn btn-sm btn-danger" ${ro ? 'disabled' : ''} id="btnDrawerForget">Forget Everywhere</button>` : ''}
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px">Connected Edges (${adjEdges.length})</div>
+        ${adjEdges.length === 0 ? `<div class="empty" style="padding:8px 0">No explicit links yet.</div>` : `
+          <div class="item-list">
+            ${adjEdges.map((e) => {
+              const out = e.from_concept_id === d.concept_id;
+              const other = out ? e.to_concept_id : e.from_concept_id;
+              return `<div class="item" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <div style="font-size:12px;font-family:var(--font-mono);word-break:break-all">${out ? '→' : '←'} <strong>${esc(e.kind)}</strong> ${esc(other)}</div>
+                <button class="btn btn-sm" ${ro ? 'disabled' : ''} data-unlink-from="${esc(e.from_concept_id)}" data-unlink-to="${esc(e.to_concept_id)}" data-unlink-kind="${esc(e.kind)}">✕</button>
+              </div>`;
+            }).join('')}
+          </div>
+        `}
+      </div>
+      ${!ro && peers.length ? `
+        <div class="card" style="padding:12px">
+          <div style="font-size:12px;font-weight:600;margin-bottom:8px">Add Link (Same Space)</div>
+          <div class="field">
+            <label>Target Concept</label>
+            <select id="linkTarget">${peers.map((p) => `<option value="${esc(p.concept_id)}">${esc(p.title)}</option>`).join('')}</select>
+          </div>
+          <div class="field">
+            <label>Relationship Kind</label>
+            <select id="linkKind">
+              <option value="extends">extends</option>
+              <option value="requires">requires</option>
+              <option value="solves">solves</option>
+              <option value="part_of">part_of</option>
+              <option value="contrasts_with">contrasts_with</option>
+              <option value="relates">relates</option>
+            </select>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnAddLink">Create Link</button>
+        </div>
+      ` : ''}
+    `;
+
+    $('btnCloseDrawer').addEventListener('click', () => {
+      state.graphSelectedId = null;
+      drawer.classList.add('hidden');
+    });
+    if ($('btnDrawerPin')) {
+      $('btnDrawerPin').addEventListener('click', async () => {
+        await api('/api/facts/pin', { method: 'POST', body: JSON.stringify({ space: d.space, fact_id: d.fact_id, pinned: !d.pinned }) });
+        toast(d.pinned ? 'Unpinned fact' : 'Pinned fact');
+        await refreshOverview();
+        await renderGraph();
+      });
+    }
+    $('btnDrawerBoost').addEventListener('click', async () => {
+      await api('/api/review', { method: 'POST', body: JSON.stringify({ space: d.space, item_id: d.fact_id || d.concept_id, outcome: 'boost' }) });
+      toast('Boosted FSRS-5 stability');
+      await refreshOverview();
+      await renderGraph();
+    });
+    if ($('btnDrawerForget')) {
+      $('btnDrawerForget').addEventListener('click', async () => {
+        if (!confirm(`Forget Everywhere "${d.title}"? This scrubs FTS5, embeddings, graph, and retention.`)) return;
+        await api('/api/forget', { method: 'POST', body: JSON.stringify({ space: d.space, fact_id: d.fact_id }) });
+        state.graphSelectedId = null;
+        toast('Fact forgotten everywhere (100% scrubbed)');
+        await refreshOverview();
+        await renderGraph();
+      });
+    }
+    if ($('btnAddLink')) {
+      $('btnAddLink').addEventListener('click', async () => {
+        await api('/api/graph/link', {
+          method: 'POST',
+          body: JSON.stringify({ space: d.space, from: d.concept_id, to: $('linkTarget').value, kind: $('linkKind').value, weight: 1.0 }),
+        });
+        toast('Created concept-graph edge');
+        await refreshOverview();
+        await renderGraph();
+      });
+    }
+    drawer.querySelectorAll('[data-unlink-kind]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await api('/api/graph/unlink', {
+          method: 'POST',
+          body: JSON.stringify({ space: d.space, from: btn.dataset.unlinkFrom, to: btn.dataset.unlinkTo, kind: btn.dataset.unlinkKind }),
+        });
+        toast('Removed edge');
+        await refreshOverview();
+        await renderGraph();
+      });
+    });
+  }
+
+  /* ================= RECALL PLAYGROUND ================= */
+  function renderRecall() {
+    const spaces = state.overview?.spaces || [];
+    const r = state.recallResult;
+    const ro = state.overview?.health?.readonly;
+
+    $('content').innerHTML = `
+      <form class="recall-bar" id="recallForm">
+        <input type="text" id="recallQuery" placeholder="Ask anything across your Spaces (e.g., microkernel plugin rule, PersonaMem score)…" value="${esc(state.recallQuery)}" />
+        <select id="recallActiveSpace" title="Optional active_space boost">
+          <option value="">No project boost</option>
+          ${spaces.map((s) => `<option value="${esc(s.space)}" ${state.recallActiveSpace === s.space ? 'selected' : ''}>Boost: ${esc(s.space)}</option>`).join('')}
+        </select>
+        <input type="number" id="recallLimit" min="1" max="50" value="${state.recallLimit}" style="width:70px" title="Limit" />
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--text-muted);padding:0 4px">
+          <input type="checkbox" id="recallSuperseded" ${state.recallSuperseded ? 'checked' : ''} /> Superseded
+        </label>
+        <button class="btn btn-primary" type="submit">Run Recall</button>
+      </form>
+
+      ${!r ? `<div class="card"><div class="empty">Run a query to inspect live hybrid retrieval (FTS5 + OkapiBM25 + GPU Embeddings + 2-hop Bridge + Stage-2 Cross-Encoder Reranking + Calibrated Abstention).</div></div>` : `
+        <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px;align-items:center">
+          <span class="pill ok">${r.elapsed_ms != null ? r.elapsed_ms.toFixed(1) + ' ms' : '—'}</span>
+          <span class="pill ${r.used_embeddings ? 'info' : ''}">Embeddings: ${r.used_embeddings ? 'ON' : 'OFF'}</span>
+          <span class="pill ${r.reranked ? 'ok' : ''}">Stage-2 Rerank: ${r.reranked ? 'ON' : 'OFF'}</span>
+          <span class="pill">Spaces: ${(r.searched_spaces || [r.space]).map(esc).join(', ')}</span>
+          <span class="pill">${r.hits.length} hit(s)</span>
+        </div>
+
+        ${r.abstained ? `
+          <div class="card" style="border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08)">
+            <div class="item-title" style="color:#fbbf24">Abstained Cleanly (No Hallucinated Context)</div>
+            <div class="item-body">${esc(r.abstained_reason || 'Calibrated confidence gate declined weak matches.')}</div>
+          </div>
+        ` : r.hits.length === 0 ? `
+          <div class="card"><div class="empty">No matching memories found.</div></div>
+        ` : `
+          <div class="item-list">
+            ${r.hits.map((h, idx) => {
+              const f = h.fact;
+              const scorePct = Math.max(2, Math.min(100, Math.round(h.score * 100)));
+              const lexPct = Math.max(0, Math.min(100, Math.round(h.lexical_score * 100)));
+              const embPct = h.embedding_score != null ? Math.max(0, Math.min(100, Math.round(h.embedding_score * 100))) : 0;
+              const grpPct = Math.max(0, Math.min(100, Math.round(Math.min(1, h.graph_activation) * 100)));
+              const rPct = h.retrievability != null ? Math.round(h.retrievability * 100) : 0;
+              return `
+                <div class="card">
+                  <div class="item-top">
+                    <div>
+                      <div class="item-title"><span style="color:var(--text-dim);font-family:var(--font-mono);margin-right:6px">#${idx + 1}</span>${esc(f.title)}</div>
+                      <div class="item-meta" style="margin-top:4px">
+                        <span class="tag space">${esc(f.space)}</span>
+                        <span class="tag">${esc(f.category)}</span>
+                        <span class="tag ${esc(h.health)}">${esc(h.health)}</span>
+                        <span class="tag">${esc(f.authority)}</span>
+                        ${f.pinned ? `<span class="tag pinned">Pinned</span>` : ''}
+                        <span>source: ${esc(f.source)}</span>
+                      </div>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-shrink:0">
+                      <button class="btn btn-sm" data-goto-graph="${esc(f.space)}::${esc(f.id)}">Graph</button>
+                      <button class="btn btn-sm" ${ro ? 'disabled' : ''} data-rboost="${esc(f.id)}" data-space="${esc(f.space)}">Boost</button>
+                      <button class="btn btn-sm btn-danger" ${ro ? 'disabled' : ''} data-rforget="${esc(f.id)}" data-space="${esc(f.space)}">Forget</button>
+                    </div>
+                  </div>
+                  <div class="item-body" style="margin-top:10px">${esc(f.value)}</div>
+                  <div class="score-bars">
+                    <div class="score-metric"><div class="score-metric-head"><span>Final</span><span>${h.score.toFixed(3)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${scorePct}%;background:#6366f1"></div></div></div>
+                    <div class="score-metric"><div class="score-metric-head"><span>Lexical</span><span>${h.lexical_score.toFixed(2)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${lexPct}%;background:#06b6d4"></div></div></div>
+                    <div class="score-metric"><div class="score-metric-head"><span>Embedding</span><span>${h.embedding_score != null ? h.embedding_score.toFixed(3) : '—'}</span></div><div class="bar-track"><div class="bar-fill" style="width:${embPct}%;background:#a855f7"></div></div></div>
+                    <div class="score-metric"><div class="score-metric-head"><span>Graph</span><span>${h.graph_activation.toFixed(2)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${grpPct}%;background:#f59e0b"></div></div></div>
+                    <div class="score-metric"><div class="score-metric-head"><span>FSRS-5 R</span><span>${pct(h.retrievability)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${rPct}%;background:#10b981"></div></div></div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `}
+      `}
+    `;
+
+    $('recallForm').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      state.recallQuery = $('recallQuery').value.trim();
+      state.recallActiveSpace = $('recallActiveSpace').value;
+      state.recallLimit = Number($('recallLimit').value) || 8;
+      state.recallSuperseded = $('recallSuperseded').checked;
+      if (!state.recallQuery) return;
+      state.recallResult = await api('/api/recall', {
+        method: 'POST',
+        body: JSON.stringify({
+          space: state.space === '*' ? '*' : state.space,
+          active_space: state.recallActiveSpace || null,
+          query: state.recallQuery,
+          limit: state.recallLimit,
+          graph_hops: state.recallHops,
+          include_superseded: state.recallSuperseded,
+          reinforce: false,
+        }),
+      });
+      renderRecall();
+    });
+    $('content').querySelectorAll('[data-goto-graph]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.graphSelectedId = b.dataset.gotoGraph;
+        state.view = 'graph';
+        renderView();
+      });
+    });
+    $('content').querySelectorAll('[data-rboost]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        await api('/api/review', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, item_id: b.dataset.rboost, outcome: 'boost' }) });
+        toast('Boosted FSRS-5 stability');
+      });
+    });
+    $('content').querySelectorAll('[data-rforget]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!confirm('Forget Everywhere? This scrubs all indexes and keeps only an audit tombstone.')) return;
+        await api('/api/forget', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, fact_id: b.dataset.rforget }) });
+        toast('Fact forgotten everywhere');
+        await refreshOverview();
+        $('recallForm').requestSubmit();
+      });
+    });
+  }
+
+  /* ================= MEMORY VAULT ================= */
+  async function renderVault() {
+    const sp = state.space === '*' ? '' : `space=${encodeURIComponent(state.space)}`;
+    if (state.vaultTab === 'facts') {
+      const qs = [sp, `status=${encodeURIComponent(state.vaultStatus)}`, state.vaultQuery ? `q=${encodeURIComponent(state.vaultQuery)}` : ''].filter(Boolean).join('&');
+      const data = await api(`/api/facts?${qs}`);
+      state.vaultFacts = data.facts || [];
+    } else if (state.vaultTab === 'lessons') {
+      const qs = [sp, 'status=all'].filter(Boolean).join('&');
+      const data = await api(`/api/lessons?${qs}`);
+      state.vaultLessons = data.lessons || [];
+    } else {
+      const qs = [sp, 'limit=100'].filter(Boolean).join('&');
+      const data = await api(`/api/history?${qs}`);
+      state.vaultHistory = data.history || [];
+    }
+
+    const ro = state.overview?.health?.readonly;
+    let bodyHtml = '';
+    if (state.vaultTab === 'facts') {
+      bodyHtml = `
+        <div class="filter-row">
+          <input type="text" id="vaultSearch" placeholder="Filter by title, value, tag, slot…" value="${esc(state.vaultQuery)}" style="flex:1;min-width:220px" />
+          <select id="vaultStatus">
+            ${['active','all','superseded','contested','retracted','held'].map((st) => `<option value="${st}" ${state.vaultStatus === st ? 'selected' : ''}>Status: ${st}</option>`).join('')}
+          </select>
+          <span class="pill">${state.vaultFacts.length} item(s)</span>
+        </div>
+        ${state.vaultFacts.length === 0 ? `<div class="card"><div class="empty">No facts matching this filter.</div></div>` : `
+          <div class="item-list">
+            ${state.vaultFacts.map((f) => `
+              <div class="card" style="padding:13px 15px">
+                <div class="item-top">
+                  <div>
+                    <div class="item-title">${esc(f.title)}</div>
+                    <div class="item-meta" style="margin-top:4px">
+                      <span class="tag space">${esc(f.space)}</span>
+                      <span class="tag">${esc(f.category)}</span>
+                      <span class="tag ${f.status === 'active' ? 'solid' : 'fading'}">${esc(f.status)}</span>
+                      <span class="tag">${esc(f.authority)}</span>
+                      ${f.pinned ? `<span class="tag pinned">Pinned</span>` : ''}
+                      <span>updated ${fmtTime(f.updated_at)}</span>
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-shrink:0">
+                    <button class="btn btn-sm" data-vgraph="${esc(f.space)}::${esc(f.id)}">Graph</button>
+                    ${f.status === 'active' ? `
+                      <button class="btn btn-sm" ${ro ? 'disabled' : ''} data-vpin="${esc(f.id)}" data-space="${esc(f.space)}" data-pinned="${f.pinned}">${f.pinned ? 'Unpin' : 'Pin'}</button>
+                      <button class="btn btn-sm btn-danger" ${ro ? 'disabled' : ''} data-vforget="${esc(f.id)}" data-space="${esc(f.space)}">Forget</button>
+                    ` : ''}
+                  </div>
+                </div>
+                <div class="item-body" style="margin-top:8px">${esc(f.value)}</div>
+                <div class="item-meta">
+                  <span>id: ${esc(f.id)}</span>
+                  <span>slot: ${esc(f.slot_key)}</span>
+                  <span>source: ${esc(f.source)}</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      `;
+    } else if (state.vaultTab === 'lessons') {
+      bodyHtml = state.vaultLessons.length === 0
+        ? `<div class="card"><div class="empty">No lessons recorded yet. Click "+ Remember" → "Log Lesson" to add one.</div></div>`
+        : `<div class="item-list">${state.vaultLessons.map((l) => `
+            <div class="card" style="padding:13px 15px">
+              <div class="item-top">
+                <div>
+                  <div class="item-title">#${l.lesson_id} ${esc(l.rule)}</div>
+                  <div class="item-meta">
+                    <span class="tag space">${esc(l.space)}</span>
+                    <span class="tag ${l.status === 'standing' ? 'solid' : l.status === 'trial' ? 'fading' : 'due'}">${esc(l.status)}</span>
+                    <span>updated ${fmtTime(l.updated_at)}</span>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  ${l.status === 'trial' ? `<button class="btn btn-sm btn-primary" ${ro ? 'disabled' : ''} data-lprom="${l.lesson_id}" data-space="${esc(l.space)}">Promote</button>` : ''}
+                  ${l.status !== 'dropped' ? `<button class="btn btn-sm btn-danger" ${ro ? 'disabled' : ''} data-ldrop="${l.lesson_id}" data-space="${esc(l.space)}">Drop</button>` : ''}
+                </div>
+              </div>
+              ${l.wrong ? `<div class="item-body">What went wrong: ${esc(l.wrong)}</div>` : ''}
+            </div>
+          `).join('')}</div>`;
+    } else {
+      bodyHtml = state.vaultHistory.length === 0
+        ? `<div class="card"><div class="empty">No belief-revision receipts yet.</div></div>`
+        : `<div class="item-list">${state.vaultHistory.map((h) => `
+            <div class="card" style="padding:11px 14px">
+              <div class="item-top">
+                <div class="item-title" style="font-family:var(--font-mono);font-size:12.5px">${esc(h.slot_key)}</div>
+                <div style="display:flex;gap:6px">
+                  <span class="tag space">${esc(h.space)}</span>
+                  <span class="tag ${h.outcome === 'retracted' ? 'due' : h.outcome === 'superseded' ? 'fading' : 'solid'}">${esc(h.outcome)}</span>
+                </div>
+              </div>
+              <div class="item-body" style="font-size:12.5px">${esc(h.reason)}</div>
+              <div class="item-meta">
+                <span>${fmtTime(h.at_secs)}</span>
+                <span>authority: ${esc(h.authority)}</span>
+                <span>source: ${esc(h.source)}</span>
+                ${h.fact_id ? `<span>fact: ${esc(h.fact_id)}</span>` : ''}
+              </div>
+            </div>
+          `).join('')}</div>`;
+    }
+
+    $('content').innerHTML = `
+      <div class="tabs">
+        <button class="tab ${state.vaultTab === 'facts' ? 'active' : ''}" data-vtab="facts">Facts</button>
+        <button class="tab ${state.vaultTab === 'lessons' ? 'active' : ''}" data-vtab="lessons">Lessons &amp; Rules</button>
+        <button class="tab ${state.vaultTab === 'history' ? 'active' : ''}" data-vtab="history">Belief Revision Audit Log</button>
+      </div>
+      ${bodyHtml}
+    `;
+
+    $('content').querySelectorAll('[data-vtab]').forEach((b) => {
+      b.addEventListener('click', () => { state.vaultTab = b.dataset.vtab; renderVault(); });
+    });
+    if ($('vaultStatus')) {
+      $('vaultStatus').addEventListener('change', (e) => { state.vaultStatus = e.target.value; renderVault(); });
+    }
+    if ($('vaultSearch')) {
+      let t;
+      $('vaultSearch').addEventListener('input', (e) => {
+        state.vaultQuery = e.target.value;
+        clearTimeout(t);
+        t = setTimeout(() => renderVault(), 220);
+      });
+    }
+    $('content').querySelectorAll('[data-vgraph]').forEach((b) => {
+      b.addEventListener('click', () => { state.graphSelectedId = b.dataset.vgraph; state.view = 'graph'; renderView(); });
+    });
+    $('content').querySelectorAll('[data-vpin]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const next = b.dataset.pinned !== 'true';
+        await api('/api/facts/pin', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, fact_id: b.dataset.vpin, pinned: next }) });
+        toast(next ? 'Pinned fact' : 'Unpinned fact');
+        await renderVault();
+      });
+    });
+    $('content').querySelectorAll('[data-vforget]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!confirm('Forget Everywhere? This removes the fact from all indexes and keeps only a tombstone receipt.')) return;
+        await api('/api/forget', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, fact_id: b.dataset.vforget }) });
+        toast('Fact forgotten everywhere');
+        await refreshOverview();
+        await renderVault();
+      });
+    });
+    $('content').querySelectorAll('[data-lprom]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        await api('/api/lessons/promote', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, lesson_id: Number(b.dataset.lprom) }) });
+        toast('Promoted lesson');
+        await refreshOverview();
+        await renderVault();
+      });
+    });
+    $('content').querySelectorAll('[data-ldrop]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        await api('/api/lessons/drop', { method: 'POST', body: JSON.stringify({ space: b.dataset.space, lesson_id: Number(b.dataset.ldrop) }) });
+        toast('Dropped lesson');
+        await refreshOverview();
+        await renderVault();
+      });
+    });
+  }
+
+  /* ================= PIPELINE & CLIENTS ================= */
+  async function renderPipeline() {
+    const [modData, setupData] = await Promise.all([
+      api('/api/modules'),
+      state.setupData ? Promise.resolve(state.setupData) : api('/api/setup'),
+    ]);
+    state.setupData = setupData;
+    const m = modData.manifest;
+    const ro = modData.health.readonly;
+
+    const renderGroup = (title, items) => `
+      <div class="card">
+        <div class="card-title"><span>${esc(title)}</span><span class="tag">${items.length}</span></div>
+        <div class="item-list">
+          ${items.map((it) => `
+            <div class="item" style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+              <div>
+                <div class="item-title" style="font-family:var(--font-mono);font-size:12.5px">${esc(it.id)}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${esc(it.description)}</div>
+              </div>
+              <div class="mode-group">
+                ${['active','shadow','off'].map((md) => `
+                  <button class="mode-btn ${it.mode === md ? `active ${md}-mode` : ''}" ${ro ? 'disabled' : ''} data-mod-id="${esc(it.id)}" data-mod-mode="${md}">${md}</button>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+
+    $('content').innerHTML = `
+      <div class="section-head" style="margin-top:0">
+        <h2>Plug-and-Play MemoryPipeline</h2>
+        <span style="font-size:12px;color:var(--text-dim)">Live rollout mode controls (Off · Shadow · Active)</span>
+      </div>
+      <div class="grid-2">
+        ${renderGroup('Ingest Stages (Write & Forget Scrubbing)', m.ingest_stages || [])}
+        ${renderGroup('Primary Retrievers (Stage 1)', m.primary_retrievers || [])}
+        ${renderGroup('Expansion Retrievers (Multi-Hop Graph)', m.expansion_retrievers || [])}
+        ${renderGroup('Fusion · Reranker · Abstention Gate', [m.fusion, m.reranker, m.abstention_gate].filter(Boolean))}
+      </div>
+
+      <div class="section-head">
+        <h2>Connect Any Coding Agent</h2>
+        <span class="pill info">${esc(setupData.mcp_url)}</span>
+      </div>
+      <div class="grid-2">
+        ${(setupData.clients || []).map((c) => `
+          <div class="card">
+            <div class="card-title">
+              <span>${esc(c.label)}</span>
+              <button class="btn btn-sm" data-copy="${esc(c.id)}">Copy</button>
+            </div>
+            <div style="font-size:12px;color:var(--text-dim)">${esc(c.hint)}</div>
+            <pre class="code" id="code-${esc(c.id)}">${esc(c.snippet)}</pre>
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    $('content').querySelectorAll('[data-mod-id]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        await api('/api/modules/mode', {
+          method: 'POST',
+          body: JSON.stringify({ module_id: b.dataset.modId, mode: b.dataset.modMode }),
+        });
+        toast(`Set ${b.dataset.modId} → ${b.dataset.modMode}`);
+        await refreshOverview();
+        await renderPipeline();
+      });
+    });
+    $('content').querySelectorAll('[data-copy]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const txt = $(`code-${b.dataset.copy}`).textContent;
+        await navigator.clipboard.writeText(txt);
+        toast(`Copied ${b.dataset.copy} config`);
+      });
+    });
+  }
+
+  /* ================= CAPTURE MODAL ================= */
+  function openCapture(tab) {
+    state.captureTab = tab;
+    state.ingestPreview = null;
+    $('captureModal').classList.add('open');
+    renderCaptureModal();
+  }
+
+  function renderCaptureModal() {
+    const defaultSpace = state.space === '*' ? (state.overview?.health?.write_space || 'personal') : state.space;
+    document.querySelectorAll('#captureTabs .tab').forEach((b) => b.classList.toggle('active', b.dataset.ctab === state.captureTab));
+    $('captureModalTitle').textContent = state.captureTab === 'remember' ? 'Remember Fact' : state.captureTab === 'ingest' ? 'Ingest Note + Write-Gate' : 'Log Lesson / Correction';
+
+    if (state.captureTab === 'remember') {
+      $('captureBody').innerHTML = `
+        <form id="rememberForm">
+          <div class="form-grid">
+            <div class="field"><label>Space</label><input id="fSpace" value="${esc(defaultSpace)}" required /></div>
+            <div class="field"><label>Category</label><input id="fCat" value="architecture" /></div>
+          </div>
+          <div class="field"><label>Title</label><input id="fTitle" placeholder="Short memorable title…" required /></div>
+          <div class="form-grid">
+            <div class="field"><label>Subject (optional)</label><input id="fSubj" placeholder="e.g. deployment_gateway" /></div>
+            <div class="field"><label>Attribute (optional)</label><input id="fAttr" placeholder="e.g. port" /></div>
+          </div>
+          <div class="field"><label>Value / Assertion</label><textarea id="fVal" placeholder="Clear factual statement or decision…" required></textarea></div>
+          <div class="form-grid">
+            <div class="field"><label>Tags (comma-separated)</label><input id="fTags" placeholder="rust, infra" /></div>
+            <div class="field"><label>Authority</label>
+              <select id="fAuth">
+                <option value="owner">owner</option>
+                <option value="owner_confirmed">owner_confirmed</option>
+                <option value="assistant">assistant</option>
+                <option value="external">external</option>
+              </select>
+            </div>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;margin-bottom:12px;font-size:13px"><input type="checkbox" id="fPinned" /> Pin to Space profile</label>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn btn-primary" type="submit">Save Fact</button>
+          </div>
+        </form>
+      `;
+      $('rememberForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const tags = $('fTags').value.split(',').map((s) => s.trim()).filter(Boolean);
+        const receipt = await api('/api/facts', {
+          method: 'POST',
+          body: JSON.stringify({
+            space: $('fSpace').value.trim(),
+            category: $('fCat').value.trim() || 'general',
+            title: $('fTitle').value.trim(),
+            subject: $('fSubj').value.trim() || null,
+            attribute: $('fAttr').value.trim() || null,
+            value: $('fVal').value.trim(),
+            tags,
+            authority: $('fAuth').value,
+            pinned: $('fPinned').checked,
+          }),
+        });
+        toast(`Saved (${receipt.outcome}) in ${receipt.fact.space}`);
+        $('captureModal').classList.remove('open');
+        await refreshOverview();
+        await renderView();
+      });
+    } else if (state.captureTab === 'ingest') {
+      const prev = state.ingestPreview;
+      $('captureBody').innerHTML = `
+        <div class="form-grid">
+          <div class="field"><label>Space</label><input id="iSpace" value="${esc(defaultSpace)}" /></div>
+          <div class="field"><label>Default Category</label><input id="iCat" value="general" /></div>
+        </div>
+        <div class="field"><label>Raw Notes / Session Excerpt</label><textarea id="iText" placeholder="- Always run cargo fmt before pushing.\n- Decided to keep all server plugins external."></textarea></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-bottom:12px">
+          <button class="btn" id="btnIngestPreview">Preview Write-Gate</button>
+          <button class="btn btn-primary" id="btnIngestCommit">Commit to Memory</button>
+        </div>
+        ${prev ? `
+          <div class="card" style="padding:12px">
+            <div class="card-title"><span>Write-Gate Preview (${prev.extracted} candidate(s))</span><span class="pill">store=${prev.stored} · noop=${prev.skipped_noop}</span></div>
+            <div class="item-list">
+              ${(prev.decisions || []).map((d) => `
+                <div class="item" style="padding:8px 10px">
+                  <span class="tag ${d.action === 'noop' ? 'fading' : d.action === 'supersede' ? 'due' : 'solid'}">${esc(d.action.toUpperCase())}</span>
+                  <span style="font-size:12px;color:var(--text-muted);margin-left:6px">${esc(d.reason)}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      `;
+      const runIngest = async (dryRun) => {
+        const text = $('iText').value.trim();
+        if (!text) return toast('Enter text to ingest', true);
+        const rec = await api('/api/ingest', {
+          method: 'POST',
+          body: JSON.stringify({ space: $('iSpace').value.trim(), category: $('iCat').value.trim(), text, dry_run: dryRun }),
+        });
+        if (dryRun) {
+          state.ingestPreview = rec;
+          renderCaptureModal();
+          $('iText').value = text;
+        } else {
+          toast(`Ingested: ${rec.stored} stored, ${rec.skipped_noop} deduplicated`);
+          $('captureModal').classList.remove('open');
+          await refreshOverview();
+          await renderView();
+        }
+      };
+      $('btnIngestPreview').addEventListener('click', () => runIngest(true));
+      $('btnIngestCommit').addEventListener('click', () => runIngest(false));
+    } else {
+      $('captureBody').innerHTML = `
+        <form id="lessonForm">
+          <div class="field"><label>Space</label><input id="lSpace" value="${esc(defaultSpace)}" required /></div>
+          <div class="field"><label>Actionable Rule / Lesson</label><textarea id="lRule" placeholder="Never mention private paths in public repositories." required></textarea></div>
+          <div class="field"><label>What went wrong (optional)</label><input id="lWrong" placeholder="Optional context…" /></div>
+          <label style="display:inline-flex;align-items:center;gap:6px;margin-bottom:12px;font-size:13px"><input type="checkbox" id="lStanding" checked /> Save immediately as Standing rule</label>
+          <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary" type="submit">Save Lesson</button></div>
+        </form>
+      `;
+      $('lessonForm').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        await api('/api/lessons', {
+          method: 'POST',
+          body: JSON.stringify({
+            space: $('lSpace').value.trim(),
+            rule: $('lRule').value.trim(),
+            wrong: $('lWrong').value.trim() || null,
+            standing: $('lStanding').checked,
+          }),
+        });
+        toast('Lesson saved');
+        $('captureModal').classList.remove('open');
+        await refreshOverview();
+        await renderView();
+      });
+    }
+  }
+
+  /* ================= BOOT WIRING ================= */
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => { state.view = btn.dataset.view; renderView(); });
+  });
+  $('spaceSelect').addEventListener('change', async (e) => {
+    state.space = e.target.value;
+    await refreshOverview();
+    await renderView();
+  });
+  $('btnRefresh').addEventListener('click', async () => { await refreshOverview(); await renderView(); toast('Refreshed'); });
+  $('btnOpenRemember').addEventListener('click', () => openCapture('remember'));
+  $('btnOpenIngest').addEventListener('click', () => openCapture('ingest'));
+  $('btnCloseCapture').addEventListener('click', () => $('captureModal').classList.remove('open'));
+  $('captureModal').addEventListener('click', (e) => { if (e.target === $('captureModal')) $('captureModal').classList.remove('open'); });
+  document.querySelectorAll('#captureTabs .tab').forEach((btn) => {
+    btn.addEventListener('click', () => { state.captureTab = btn.dataset.ctab; renderCaptureModal(); });
+  });
+  $('btnSaveToken').addEventListener('click', async () => {
+    sessionStorage.setItem('osm_token', $('tokenInput').value.trim());
+    $('authModal').classList.remove('open');
+    await refreshOverview();
+    await renderView();
+  });
+
+  renderView();
+})();
+</script>
+</body>
+</html>

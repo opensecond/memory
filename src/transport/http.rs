@@ -66,14 +66,15 @@ impl HealthInfo {
 }
 
 #[derive(Clone)]
-struct HttpState {
-    server: Arc<Mutex<McpServer>>,
-    auth_token: Option<Arc<String>>,
-    health: HealthInfo,
-    session_seq: Arc<AtomicU64>,
+pub(crate) struct HttpState {
+    pub(crate) server: Arc<Mutex<McpServer>>,
+    pub(crate) auth_token: Option<Arc<String>>,
+    pub(crate) health: HealthInfo,
+    pub(crate) session_seq: Arc<AtomicU64>,
 }
 
-/// Builds the Axum router serving `/health` and Streamable HTTP `/mcp`.
+/// Builds the Axum router serving the standalone Web UI (`/` + `/api/*`), `/health`, and
+/// Streamable HTTP `/mcp`.
 pub fn build_router(
     server: Arc<Mutex<McpServer>>,
     auth_token: Option<String>,
@@ -97,6 +98,7 @@ pub fn build_router(
                 .get(mcp_get_handler)
                 .delete(mcp_delete_handler),
         )
+        .merge(super::ui::ui_routes())
         .with_state(state)
 }
 
@@ -124,7 +126,7 @@ async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
     (StatusCode::OK, axum::Json(state.health))
 }
 
-fn check_auth(headers: &HeaderMap, expected: Option<&Arc<String>>) -> bool {
+pub(crate) fn check_auth(headers: &HeaderMap, expected: Option<&Arc<String>>) -> bool {
     let Some(expected_tok) = expected else {
         return true;
     };
@@ -142,7 +144,7 @@ fn check_auth(headers: &HeaderMap, expected: Option<&Arc<String>>) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
-fn unauthorized() -> Response {
+pub(crate) fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
         axum::Json(json!({ "error": "unauthorized: valid Bearer token required" })),
