@@ -20,7 +20,7 @@ use crate::pipeline::abstention::ThresholdAbstentionGate;
 use crate::pipeline::extractor::ExtractorConfig;
 use crate::pipeline::rerank::RerankConfig;
 use crate::schema::default_db_path;
-use crate::setup::{SetupClient, SetupOptions, render_setup};
+use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
 use crate::space::AccessPolicy;
 use crate::store::{MemoryEngine, now_unix_secs};
 use crate::transport::http::{HealthInfo, serve_http};
@@ -639,6 +639,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 rerank_url: cli.rerank_url,
                 pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
                 http_url: args.http,
+                http_auth: HttpAuth::Bearer,
                 hooks: args.hooks,
             },
         );

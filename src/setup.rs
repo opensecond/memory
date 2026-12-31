@@ -20,6 +20,16 @@ pub enum SetupClient {
     Codex,
 }
 
+/// How generated HTTP snippets identify the client to the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HttpAuth {
+    /// Send the token found in `OPENSECOND_MEMORY_TOKEN`.
+    #[default]
+    Bearer,
+    /// Send nothing, for a server that runs without `--token`.
+    Open,
+}
+
 /// Options customizing generated MCP configuration snippets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SetupOptions {
@@ -45,6 +55,8 @@ pub struct SetupOptions {
     pub pipeline: Option<String>,
     /// Optional Streamable HTTP server URL (generates HTTP transport snippet instead of stdio).
     pub http_url: Option<String>,
+    /// Whether HTTP snippets carry the bearer token.
+    pub http_auth: HttpAuth,
     /// When true on supported clients (e.g. Claude Code), include lifecycle hooks config.
     pub hooks: bool,
 }
@@ -127,14 +139,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         SetupClient::T3code => {
             let entry = http_url.map_or_else(
                 || json!({ "command": command, "args": args }),
-                |url| {
-                    json!({
-                        "url": url,
-                        "headers": {
-                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
-                        }
-                    })
-                },
+                |url| http_entry("url", url, opts.http_auth),
             );
             let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
             SetupOutput {
@@ -146,13 +151,9 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
             let entry = http_url.map_or_else(
                 || json!({ "type": "stdio", "command": command, "args": args }),
                 |url| {
-                    json!({
-                        "type": "http",
-                        "url": url,
-                        "headers": {
-                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
-                        }
-                    })
+                    let mut entry = http_entry("url", url, opts.http_auth);
+                    entry["type"] = json!("http");
+                    entry
                 },
             );
             let doc = if opts.hooks {
@@ -198,14 +199,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         SetupClient::Cursor => {
             let entry = http_url.map_or_else(
                 || json!({ "command": command, "args": args }),
-                |url| {
-                    json!({
-                        "url": url,
-                        "headers": {
-                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
-                        }
-                    })
-                },
+                |url| http_entry("url", url, opts.http_auth),
             );
             let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
             SetupOutput {
@@ -216,14 +210,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         SetupClient::Agy => {
             let entry = http_url.map_or_else(
                 || json!({ "command": command, "args": args }),
-                |url| {
-                    json!({
-                        "serverUrl": url,
-                        "headers": {
-                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
-                        }
-                    })
-                },
+                |url| http_entry("serverUrl", url, opts.http_auth),
             );
             let doc = json!({ "mcpServers": { "opensecond-memory": entry } });
             SetupOutput {
@@ -241,14 +228,7 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                         }
                     })
                 },
-                |url| {
-                    json!({
-                        "url": url,
-                        "headers": {
-                            "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}"
-                        }
-                    })
-                },
+                |url| http_entry("url", url, opts.http_auth),
             );
             let doc = json!({ "context_servers": { "opensecond-memory": entry } });
             SetupOutput {
@@ -260,8 +240,10 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
         SetupClient::Codex => {
             let snippet = http_url.map_or_else(
                 || {
-                    let quoted_args: Vec<String> =
-                        args.iter().map(|a| format!("\"{}\"", escape_toml(a))).collect();
+                    let quoted_args: Vec<String> = args
+                        .iter()
+                        .map(|a| format!("\"{}\"", escape_toml(a)))
+                        .collect();
                     format!(
                         "[mcp_servers.opensecond_memory]\ncommand = \"{}\"\nargs = [{}]\n",
                         escape_toml(command),
@@ -269,8 +251,12 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                     )
                 },
                 |url| {
+                    let token = match opts.http_auth {
+                        HttpAuth::Bearer => "bearer_token_env_var = \"OPENSECOND_MEMORY_TOKEN\"\n",
+                        HttpAuth::Open => "",
+                    };
                     format!(
-                        "[mcp_servers.opensecond_memory]\nurl = \"{}\"\nbearer_token_env_var = \"OPENSECOND_MEMORY_TOKEN\"\n",
+                        "[mcp_servers.opensecond_memory]\nurl = \"{}\"\n{token}",
                         escape_toml(url)
                     )
                 },
@@ -281,6 +267,16 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
             }
         }
     }
+}
+
+/// One HTTP server entry, carrying the token header unless the server needs none. Clients refuse
+/// a config that names an unset variable, so the header must not be there "just in case".
+fn http_entry(url_key: &str, url: &str, auth: HttpAuth) -> Value {
+    let mut entry = json!({ (url_key): url });
+    if auth == HttpAuth::Bearer {
+        entry["headers"] = json!({ "Authorization": "Bearer ${OPENSECOND_MEMORY_TOKEN}" });
+    }
+    entry
 }
 
 fn pretty_json(value: &Value) -> String {
@@ -365,5 +361,31 @@ mod tests {
         assert!(codex.snippet.contains(
             "args = [\"-y\", \"@opensecond/memory\", \"mcp\", \"--space\", \"personal\"]"
         ));
+    }
+
+    #[test]
+    fn http_snippets_name_a_token_only_when_the_server_wants_one() {
+        for http_auth in [HttpAuth::Bearer, HttpAuth::Open] {
+            let opts = SetupOptions {
+                http_url: Some("http://127.0.0.1:8742/mcp".to_owned()),
+                http_auth,
+                ..SetupOptions::default()
+            };
+            for client in [
+                SetupClient::T3code,
+                SetupClient::Claude,
+                SetupClient::Codex,
+                SetupClient::Cursor,
+                SetupClient::Agy,
+                SetupClient::Zed,
+            ] {
+                let snippet = render_setup(client, &opts).snippet;
+                assert!(snippet.contains("http://127.0.0.1:8742/mcp"));
+                assert_eq!(
+                    snippet.contains("OPENSECOND_MEMORY_TOKEN"),
+                    http_auth == HttpAuth::Bearer
+                );
+            }
+        }
     }
 }

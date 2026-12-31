@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +15,9 @@ use opensecond_mnemonic::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::affinity::{
+    AffinityBasis, AffinityView, MAX_AFFINITY_ITEMS, embedding_pairs, word_pairs,
+};
 use crate::cognition::{SpaceCognition, SpaceCognitionSnapshot};
 use crate::embed::{EmbedClient, EmbedConfig, cosine_similarity, decode_vector, encode_vector};
 use crate::error::MemoryError;
@@ -37,12 +41,15 @@ use crate::schema::init_connection;
 use crate::space::AccessPolicy;
 use crate::types::{
     AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, ConsolidationCursor,
-    ConsolidationReport, EpisodeCard, EpisodeItem, FactRecord, FactStatus, ForgetReceipt,
-    ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView, LessonRecord,
-    LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, ProfileView, RecallRequest,
-    RecallResponse, RememberReceipt, RememberRequest, RetentionItemView, RetentionReviewReceipt,
-    RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
+    ConsolidationReport, EpisodeCard, EpisodeItem, FactRecord, FactStatus, FactTrail,
+    ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
+    LessonRecord, LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, ProfileView,
+    RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
+    RetentionReviewReceipt, RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
 };
+
+/// Most facts one listing returns per Space.
+pub const MAX_LISTED_FACTS: usize = 5_000;
 
 const MAX_AUTO_REINFORCE: usize = 5;
 const DEFAULT_MAX_PROFILE_TOKENS: usize = 1500;
@@ -878,6 +885,58 @@ impl MemoryEngine {
                     tracing::warn!("optional embedding failed for {}: {err}", receipt.fact.id);
                 }
             }
+        }
+        Ok(receipt)
+    }
+
+    /// Saves new wording for an active fact as its next version, on the owner's authority.
+    ///
+    /// The slot, category, tags, pin, expiry, and concept-graph edges carry over, and the old
+    /// wording stays in [`Self::fact_trail`]. Saving the same wording again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on policy refusal, a missing or no longer active fact, an empty
+    /// value, or storage failure.
+    pub async fn revise(
+        &mut self,
+        space_opt: Option<&str>,
+        fact_id: &str,
+        value: &str,
+    ) -> Result<RememberReceipt, MemoryError> {
+        let space = self.policy.resolve_write_space(space_opt)?;
+        let fact_id = fact_id.trim();
+        let old = self.get_fact_raw(&space, fact_id)?.ok_or_else(|| {
+            MemoryError::NotFound(format!("fact '{fact_id}' not found in space '{space}'"))
+        })?;
+        if old.status != FactStatus::Active {
+            return Err(MemoryError::InvalidInput(format!(
+                "fact '{fact_id}' is {} and cannot be revised",
+                old.status.as_str()
+            )));
+        }
+        // A title that was cut from the old wording would no longer describe the new one.
+        let title = (old.title != short_title(&old.value)).then_some(old.title);
+        let receipt = self
+            .remember(RememberRequest {
+                space: Some(old.space),
+                subject: Some(old.subject),
+                attribute: Some(old.attribute),
+                value: value.to_owned(),
+                title,
+                category: Some(old.category),
+                authority: Some(AuthorityTier::Owner),
+                source: Some("ui".to_owned()),
+                evidence: None,
+                tags: old.tags,
+                pinned: old.pinned,
+                valid_from: None,
+                valid_until: old.valid_until,
+                links: Vec::new(),
+            })
+            .await?;
+        if receipt.fact.id != old.id {
+            self.move_edges(&space, &old.id, &receipt.fact.id, now_unix_secs())?;
         }
         Ok(receipt)
     }
@@ -2403,6 +2462,8 @@ impl MemoryEngine {
             )?;
             self.delete_fts_row(&space, loser)?;
         }
+        let losers: Vec<&str> = loser_fids.iter().map(String::as_str).collect();
+        self.scrub_consolidation_for_facts(&space, &losers, now_secs)?;
         Ok(entry)
     }
 
@@ -2879,6 +2940,30 @@ impl MemoryEngine {
         Ok(())
     }
 
+    /// Points every edge of one concept at another, dropping edges that would become loops.
+    fn move_edges(
+        &self,
+        space: &str,
+        from_id: &str,
+        to_id: &str,
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        for column in ["from_concept_id", "to_concept_id"] {
+            self.conn.execute(
+                &format!(
+                    "UPDATE OR REPLACE concept_edges SET {column} = ?1, updated_at = ?2
+                     WHERE space = ?3 AND {column} = ?4"
+                ),
+                params![to_id, now_secs, space, from_id],
+            )?;
+        }
+        self.conn.execute(
+            "DELETE FROM concept_edges WHERE space = ?1 AND from_concept_id = to_concept_id",
+            params![space],
+        )?;
+        Ok(())
+    }
+
     fn ensure_initial_retention(
         &self,
         space: &str,
@@ -3250,7 +3335,8 @@ impl MemoryEngine {
     }
 
     /// Lists facts inside one permitted Space filtered by lifecycle status (`active`,
-    /// `superseded`, `contested`, `retracted`, `held`, or `all`) and optional category.
+    /// `superseded`, `contested`, `retracted`, `held`, `live` for active plus contested, or
+    /// `all`) and optional category.
     ///
     /// # Errors
     ///
@@ -3263,49 +3349,267 @@ impl MemoryEngine {
         limit: usize,
     ) -> Result<Vec<FactRecord>, MemoryError> {
         let space = self.policy.resolve_space(space_opt)?;
-        let cap = i64::try_from(limit.clamp(1, 500)).unwrap_or(200);
+        let cap = i64::try_from(limit.clamp(1, MAX_LISTED_FACTS)).unwrap_or(200);
         let status_norm = status_filter
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("active")
             .to_ascii_lowercase();
-        if !matches!(
-            status_norm.as_str(),
-            "active" | "superseded" | "contested" | "retracted" | "held" | "all"
-        ) {
-            return Err(MemoryError::InvalidInput(format!(
-                "unknown status filter '{status_norm}'"
-            )));
-        }
+        let status_clause = match status_norm.as_str() {
+            "active" => "AND status = 'active'",
+            "superseded" => "AND status = 'superseded'",
+            "contested" => "AND status = 'contested'",
+            "retracted" => "AND status = 'retracted'",
+            "held" => "AND status = 'held'",
+            "live" => "AND status IN ('active', 'contested')",
+            "all" => "",
+            _ => {
+                return Err(MemoryError::InvalidInput(format!(
+                    "unknown status filter '{status_norm}'"
+                )));
+            }
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                    evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                    valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+             FROM facts WHERE space = ?1 {status_clause}
+             ORDER BY pinned DESC, updated_at DESC, id ASC
+             LIMIT ?2"
+        ))?;
         let mut out = Vec::new();
-        if status_norm == "all" {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, space, subject, attribute, value, title, category, authority, source,
-                        evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
-                        valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
-                 FROM facts WHERE space = ?1
-                 ORDER BY pinned DESC, updated_at DESC, id ASC
-                 LIMIT ?2",
-            )?;
-            for row in stmt.query_map(params![space, cap], row_to_fact)? {
-                out.push(row?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, space, subject, attribute, value, title, category, authority, source,
-                        evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
-                        valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
-                 FROM facts WHERE space = ?1 AND status = ?2
-                 ORDER BY pinned DESC, updated_at DESC, id ASC
-                 LIMIT ?3",
-            )?;
-            for row in stmt.query_map(params![space, status_norm, cap], row_to_fact)? {
-                out.push(row?);
-            }
+        for row in stmt.query_map(params![space, cap], row_to_fact)? {
+            out.push(row?);
         }
         if let Some(cat) = category_filter.map(str::trim).filter(|c| !c.is_empty()) {
             out.retain(|f| f.category.eq_ignore_ascii_case(cat));
         }
+        Ok(out)
+    }
+
+    /// Lists live FSRS-5 retention for every scheduled item inside one Space, keyed by item ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or SQLite failure.
+    pub fn retention_at(
+        &self,
+        space_opt: Option<&str>,
+        now_secs: i64,
+    ) -> Result<BTreeMap<String, RetentionItemView>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let rows = self.load_retention_rows(&space)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, row)| {
+                let state = make_concept_state(
+                    &space,
+                    &id,
+                    row.difficulty,
+                    row.stability,
+                    row.last_review_at,
+                    row.next_due_at,
+                    row.review_count,
+                    row.lapses,
+                );
+                let (retrievability, health) =
+                    evaluate_retention(&state, now_secs, &self.queue_policy);
+                let view = RetentionItemView {
+                    item_id: id.clone(),
+                    space: space.clone(),
+                    title: row.title,
+                    difficulty: row.difficulty,
+                    stability_days: row.stability,
+                    retrievability,
+                    health: health_str(health).to_owned(),
+                    review_count: row.review_count,
+                    lapses: row.lapses,
+                    last_review_at: row.last_review_at,
+                    next_due_at: row.next_due_at,
+                };
+                (id, view)
+            })
+            .collect())
+    }
+
+    /// Finds which live memories inside one Space sit close to each other, keeping at most
+    /// `per_item` choices per memory.
+    ///
+    /// Compares stored embeddings when most of the Space has them, and shared words otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or SQLite failure.
+    pub fn affinities(
+        &self,
+        space_opt: Option<&str>,
+        per_item: usize,
+    ) -> Result<AffinityView, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let facts = self.list_facts(Some(&space), Some("live"), None, MAX_AFFINITY_ITEMS)?;
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")?;
+        let mut vectors: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+        for row in stmt.query_map([&space], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })? {
+            let (fact_id, blob) = row?;
+            if let Some(vector) = decode_vector(&blob) {
+                vectors.insert(fact_id, vector);
+            }
+        }
+        let embedded: Vec<(String, Vec<f32>)> = facts
+            .iter()
+            .filter_map(|f| vectors.remove(&f.id).map(|v| (f.id.clone(), v)))
+            .collect();
+
+        let (basis, pairs) = if embedded.len() >= 2 && embedded.len() * 5 >= facts.len() * 4 {
+            (
+                AffinityBasis::Embeddings,
+                embedding_pairs(&embedded, per_item),
+            )
+        } else {
+            let texts: Vec<(String, String)> = facts
+                .into_iter()
+                .map(|f| (f.id, format!("{} {}", f.title, f.value)))
+                .collect();
+            (AffinityBasis::Words, word_pairs(&texts, per_item))
+        };
+        Ok(AffinityView {
+            space,
+            basis,
+            pairs,
+        })
+    }
+
+    /// Returns every version that has held `fact_id`'s slot, plus the revisions behind them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space, missing fact, or SQLite failure.
+    pub fn fact_trail(
+        &self,
+        space_opt: Option<&str>,
+        fact_id: &str,
+    ) -> Result<FactTrail, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        let fact = self.get_fact_raw(&space, fact_id.trim())?.ok_or_else(|| {
+            MemoryError::NotFound(format!(
+                "fact '{}' not found in space '{space}'",
+                fact_id.trim()
+            ))
+        })?;
+
+        let mut versions = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+                    evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
+                    valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
+             FROM facts WHERE space = ?1 AND slot_key = ?2
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 50",
+        )?;
+        for row in stmt.query_map(params![space, fact.slot_key], row_to_fact)? {
+            versions.push(row?);
+        }
+
+        let mut history = Vec::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+                    source, evidence, superseded_fact_ids_json, incumbent_fact_id,
+                    conflict_id, reason, at_secs
+             FROM revision_history
+             WHERE space = ?1 AND slot_key = ?2
+             ORDER BY at_secs DESC, rowid DESC
+             LIMIT 50",
+        )?;
+        for row in stmt.query_map(params![space, fact.slot_key], row_to_history)? {
+            history.push(row?);
+        }
+        Ok(FactTrail { versions, history })
+    }
+
+    /// Returns the title of a fact, also when it was replaced or forgotten.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or SQLite failure.
+    pub fn fact_title(
+        &self,
+        space_opt: Option<&str>,
+        fact_id: &str,
+    ) -> Result<Option<String>, MemoryError> {
+        let space = self.policy.resolve_space(space_opt)?;
+        Ok(self
+            .conn
+            .prepare_cached("SELECT title FROM facts WHERE id = ?1 AND space = ?2")?
+            .query_row(params![fact_id, space], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Returns a short fingerprint that changes whenever facts, links, or lessons in any
+    /// visible Space change, so clients can poll cheaply before reloading.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] on SQLite query failure.
+    pub fn change_stamp(&self) -> Result<String, MemoryError> {
+        let mut hasher = DefaultHasher::new();
+        for space in self.visible_spaces()? {
+            let counters: [i64; 6] = self.conn.query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM facts WHERE space = ?1),
+                    (SELECT COALESCE(MAX(updated_at), 0) FROM facts WHERE space = ?1),
+                    (SELECT COUNT(*) FROM revision_history WHERE space = ?1),
+                    (SELECT COUNT(*) FROM concept_edges WHERE space = ?1),
+                    (SELECT COUNT(*) FROM lessons WHERE space = ?1),
+                    (SELECT COALESCE(MAX(updated_at), 0) FROM lessons WHERE space = ?1)",
+                [&space],
+                |r| {
+                    Ok([
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ])
+                },
+            )?;
+            (space, counters).hash(&mut hasher);
+        }
+        Ok(format!("{:016x}", hasher.finish()))
+    }
+
+    /// Lists the live facts recalled since `since_secs` in any visible Space, latest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] on SQLite query failure.
+    pub fn recalled_since(
+        &self,
+        since_secs: i64,
+        limit: usize,
+    ) -> Result<Vec<(String, i64)>, MemoryError> {
+        let cap = i64::try_from(limit.min(MAX_LISTED_FACTS)).unwrap_or(0);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, last_recalled_at FROM facts
+             WHERE space = ?1 AND last_recalled_at >= ?2 AND status IN ('active', 'contested')
+             ORDER BY last_recalled_at DESC, id ASC
+             LIMIT ?3",
+        )?;
+        let mut out: Vec<(String, i64)> = Vec::new();
+        for space in self.visible_spaces()? {
+            for row in stmt.query_map(params![space, since_secs, cap], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })? {
+                out.push(row?);
+            }
+        }
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out.truncate(limit);
         Ok(out)
     }
 

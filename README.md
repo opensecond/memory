@@ -29,6 +29,27 @@ Install and configure the `opensecond-memory` MCP server for me in this AI clien
 
 ---
 
+## OpenSecond Memory Studio
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/studio-dark.webp">
+  <img src="docs/studio-light.webp" alt="The Studio's home page: a box to ask a question above a map. Every Space is an island in its own colour, every memory a point on it, and linked memories are joined by lines.">
+</picture>
+
+A page for the person whose memory it is, served by the same binary. It needs no Node, CDN, or account, and works on a phone too. The picture shows example data.
+
+```bash
+opensecond-memory --pipeline sota --read-spaces '*' ui
+```
+
+- **Ask** in your own words. Every answer shows the passage that fits and why it came up: words, meaning, or links.
+- **Look around the map.** Solid lines are saved links, faint ones join memories that are close in meaning. Drag one memory onto another to link them, and watch a memory's moon wane when nobody uses it.
+- **Answer a question now and then:** two apps said different things, a rule is on trial, or a memory is fading.
+- **Write, edit, pin, or forget.** New wording keeps the old versions, and forgetting comes with an undo.
+- **Settings** hold the rest: one snippet to connect each app, the pipeline's stages (`Off`, `Shadow`, `Active`), and the history of every change.
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -231,16 +252,10 @@ opensecond-memory serve \
 ```
 
 Endpoints:
-- `GET /` — **Embedded Standalone Web UI ("OpenSecond Memory Studio")** with Overview & Attention Inbox, interactive Canvas Knowledge Graph explorer, Recall Playground with score breakdown, Memory Vault & Belief History, live `MemoryPipeline` `Off | Shadow | Active` controls, and 1-click client setup snippets (zero external CDN/Node deps).
+- `GET /` — [OpenSecond Memory Studio](#opensecond-memory-studio), embedded in the binary. Its JSON API under `/api/*` follows the same `--token`, `--space`, and `--readonly` rules as `/mcp`.
 - `POST /mcp` — JSON-RPC 2.0 Streamable HTTP endpoint (supports single messages & batch arrays; emits `Mcp-Session-Id`).
 - `GET /health` — Unauthenticated liveness & policy snapshot (`status`, `service`, `version`, `readonly`, `allowed_spaces`).
 - `DELETE /mcp` — Ends a client session (`204 No Content`).
-
-Launch the standalone UI directly in your browser:
-
-```bash
-opensecond-memory --pipeline sota --read-spaces '*' ui
-```
 
 Generate an HTTP client snippet with:
 
