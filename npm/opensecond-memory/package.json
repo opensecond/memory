@@ -1,6 +1,6 @@
 {
   "name": "@opensecond/memory",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Zero-install npx wrapper for opensecond-memory, a local-first AI agent memory and MCP server.",
   "type": "module",
   "license": "(MIT OR Apache-2.0)",
