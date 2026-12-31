@@ -49,7 +49,7 @@ claude mcp add --scope user opensecond-memory -- opensecond-memory mcp --space p
 opensecond-memory ui
 ```
 
-That installs it, connects it to Claude Code in every project, and opens the Studio. If the installer mentions your `PATH`, do what it says before the second line. Other apps take [one command too](#connect-your-app), and [five lines in your `CLAUDE.md`](#teach-your-agent-when-to-use-it) turn it into a habit.
+That installs it, connects it to Claude Code in every project, and opens the Studio. If the installer mentions your `PATH`, do what it says before the second line. Other apps take [one command too](#connect-your-app), and [five rules in your `CLAUDE.md`](#teach-your-agent-when-to-use-it) turn it into a habit.
 
 **Or let your agent do it.** Paste this into Claude Code, Cursor, Codex, T3 Code, Zed, Antigravity, or any other agent that speaks MCP:
 
@@ -235,7 +235,7 @@ With the first one on, "when does the boat sail in the evening?" finds *The nigh
 
 The 4B model was trained for three jobs: `[OBSERVE]` turns a session into dated events, `[REFLECT]` folds them into living cards that leave contradictions visible, and `[RECALL_GATE]` decides in about 220 ms on an RTX 4070 whether a question needs one more hop. Its [model card](https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF) has the scores.
 
-**Get all three** (3.25 GiB, checked by SHA-256, saved in `~/.opensecond-memory/models`):
+**Get all three** (3.23 GiB, checked by SHA-256, saved in `~/.opensecond-memory/models`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh |
@@ -293,7 +293,7 @@ The Studio shows how many of the three are up (`3/3 models`), and for each one t
 A page for the person whose memory it is. The binary serves it with no Node, no CDN, and no account, and the layout fits a phone.
 
 ```bash
-opensecond-memory --pipeline sota --read-spaces '*' ui
+opensecond-memory --pipeline sota --read-spaces '*' ui   # every Space, every stage
 ```
 
 - **Ask** in your own words. Each answer shows the passage that fits and why it came up: words, meaning, or links.
@@ -687,7 +687,7 @@ The installer reads `OPENSECOND_MEMORY_VERSION`, `OPENSECOND_MEMORY_INSTALL_DIR`
 
 ## Privacy and security
 
-- **Nothing leaves your machine** unless you point a model URL somewhere else. There is no telemetry and no account.
+- **It doesn't phone home.** No telemetry, no account, and it only calls the model servers you name. What your agent recalls does become part of its prompt, so it goes wherever that agent's model runs. `--space` limits what the agent can see.
 - **The server is closed by default.** It listens on `127.0.0.1` only, checks `Host` and `Origin` on every request, and asks for a token once you set one.
 - **Forgetting is thorough, and on the record.** A forgotten memory leaves the index, vectors, links, and cards at once. Its text stays in the history of your own database file, so that you can see what went and why.
 
