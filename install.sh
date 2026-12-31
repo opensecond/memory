@@ -491,10 +491,40 @@ install_or_update_binary() {
     fail "archive ${archive} did not contain ${BIN_NAME}"
   fi
 
+  had_install_dir=0
+  if [ -d "$INSTALL_DIR" ]; then
+    had_install_dir=1
+  fi
   mkdir -p "$INSTALL_DIR"
   tmp_bin="${INSTALL_DIR}/.${BIN_NAME}.tmp.$$"
   cp "$src_bin" "$tmp_bin"
   chmod 755 "$tmp_bin"
+
+  verify_err="${tmp}/verify.err"
+  if ! "$tmp_bin" --version >/dev/null 2>"$verify_err"; then
+    rm -f "$tmp_bin"
+    if [ "$had_install_dir" = "0" ]; then
+      rmdir "$INSTALL_DIR" 2>/dev/null || true
+    fi
+    err_detail="$(head -n 3 "$verify_err" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    say "" >&2
+    say "install.sh: error: downloaded ${BIN_NAME} ${tag} (${target}) could not start on this system." >&2
+    if [ -n "$err_detail" ]; then
+      say "  reason: ${err_detail}" >&2
+    fi
+    if [ -f /etc/alpine-release ] || (command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl); then
+      say "  note: prebuilt Linux binaries require GNU libc (glibc 2.28 or newer); Alpine/musl is not supported by prebuilt archives." >&2
+    else
+      say "  note: prebuilt Linux binaries require GNU libc (glibc 2.28 or newer: Ubuntu 20.04, Debian 11, RHEL 8, or newer)." >&2
+    fi
+    if [ -n "$installed_bin" ] && [ -x "$installed_bin" ]; then
+      say "  kept your existing ${BIN_NAME} (${installed_ver:-unknown}) at ${installed_bin} untouched." >&2
+    fi
+    say "  to build from source for this machine instead:" >&2
+    say "    cargo install --git https://github.com/${REPO} --tag ${tag} --locked ${BIN_NAME}" >&2
+    exit 1
+  fi
+
   mv -f "$tmp_bin" "${INSTALL_DIR}/${BIN_NAME}"
 
   if [ -n "$installed_ver" ]; then

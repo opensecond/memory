@@ -96,8 +96,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux is built on the oldest image on offer. On a newer one, the program prints a warning
-        # about its C library before every command on Ubuntu 22.04 and Debian 12.
+        # Both Linux targets build against glibc 2.28 via cargo-zigbuild so prebuilt binaries run
+        # cleanly on Ubuntu 20.04, Debian 11, RHEL/AlmaLinux 8, and everything newer.
         include:
           - target: aarch64-apple-darwin
             os: macos-15
@@ -108,11 +108,11 @@ jobs:
             ext: tar.gz
             cross: false
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             ext: tar.gz
             cross: false
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             ext: tar.gz
             cross: true
           - target: x86_64-pc-windows-msvc
@@ -135,11 +135,15 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux arm64 cross-compilation toolchain
-        if: matrix.cross
+      - name: Install cargo-zigbuild and Zig for Linux glibc 2.28 builds
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          python3 -m pip install --user --break-system-packages ziglang==0.16.0 cargo-zigbuild==0.25.1
+          ln -sf "$HOME/.local/bin/python-zig" "$HOME/.local/bin/zig"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/zig" version
+          "$HOME/.local/bin/cargo-zigbuild" --help >/dev/null
 
       - name: Build release binary
         shell: bash
@@ -150,13 +154,11 @@ jobs:
           fi
           export RUSTFLAGS="$flags"
 
-          if [ "$TARGET" = "aarch64-unknown-linux-gnu" ]; then
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
-            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            cargo zigbuild --release --locked --target "${TARGET}.2.28"
+          else
+            cargo build --release --locked --target "$TARGET"
           fi
-
-          cargo build --release --locked --target "$TARGET"
 
       - name: Verify built binary
         shell: bash
@@ -175,6 +177,18 @@ jobs:
               aarch64-* ) echo "$info" | grep -Eqi 'aarch64|arm64' ;;
               x86_64-*  ) echo "$info" | grep -Eqi 'x86-64|x86_64' ;;
             esac
+          fi
+
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            max_glibc=$(grep -aoE 'GLIBC_2\.[0-9]+' "$bin" | sort -Vu | tail -1 || true)
+            echo "Max GLIBC symbol: ${max_glibc:-none}"
+            if [ -n "$max_glibc" ]; then
+              highest=$(printf 'GLIBC_2.28\n%s\n' "$max_glibc" | sort -Vu | tail -1)
+              if [ "$highest" != "GLIBC_2.28" ]; then
+                echo "::error::Linux binary requires ${max_glibc}, exceeding glibc 2.28 target"
+                exit 1
+              fi
+            fi
           fi
 
           if [ "$CROSS" = "true" ]; then
