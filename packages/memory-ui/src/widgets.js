@@ -8,6 +8,7 @@ import { Icon, IconButton } from './components/bits.js';
 import { MemoryCard as BaseMemoryCard, MemoryRow } from './components/card.js';
 import { Composer, ComposerInline } from './components/composer.js';
 import { MapCanvas } from './components/map.js';
+import { ModelsHealthPanel } from './components/models.js';
 import { Palette } from './components/palette.js';
 import { Reader } from './components/reader.js';
 import { Shell } from './components/shell.js';
@@ -270,6 +271,13 @@ export function MemoryRules({ store, client, baseUrl, token, space, theme, class
 export function MemoryEnginePanel({ store, client, baseUrl, token, theme, className, style }) {
   return html`<${MaybeProvider} store=${store} client=${client} baseUrl=${baseUrl} token=${token} theme=${theme} className=${className} style=${style}>
     <div class="osm-widget-panel"><${Engine} /></div>
+  </${MaybeProvider}>`;
+}
+
+/** Composable live Model Health checklist for all required local models. */
+export function MemoryModelsPanel({ store, client, baseUrl, token, theme, className, style, compact = false, title = 'Required models' }) {
+  return html`<${MaybeProvider} store=${store} client=${client} baseUrl=${baseUrl} token=${token} theme=${theme} className=${className} style=${style}>
+    <div class="osm-widget-panel"><${ModelsHealthPanel} compact=${compact} title=${title} /></div>
   </${MaybeProvider}>`;
 }
 

@@ -96,6 +96,7 @@ export function MemoryAttention(props: Omit<MemoryProviderProps, 'children'>): u
 export function MemoryDigests(props: Omit<MemoryProviderProps, 'children'>): unknown;
 export function MemoryRules(props: Omit<MemoryProviderProps, 'children'>): unknown;
 export function MemoryEnginePanel(props: Omit<MemoryProviderProps, 'children'>): unknown;
+export function MemoryModelsPanel(props: Omit<MemoryProviderProps, 'children'> & { compact?: boolean; title?: string }): unknown;
 export function MemoryConnectPanel(props: Omit<MemoryProviderProps, 'children'> & { plain?: boolean }): unknown;
 export function MemoryHistoryPanel(props: Omit<MemoryProviderProps, 'children'>): unknown;
 export function MemorySpaceSwitcher(props: Omit<MemoryProviderProps, 'children'>): unknown;

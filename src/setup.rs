@@ -51,6 +51,8 @@ pub struct SetupOptions {
     pub embed_url: Option<String>,
     /// Optional local HTTP Stage-2 reranker endpoint (`--rerank-url`).
     pub rerank_url: Option<String>,
+    /// Optional local cognitive memory model endpoint (`--memory-model-url`).
+    pub memory_model_url: Option<String>,
     /// Optional pipeline preset (`default` or `sota`).
     pub pipeline: Option<String>,
     /// Optional Streamable HTTP server URL (generates HTTP transport snippet instead of stdio).
@@ -104,6 +106,14 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
     }
     if let Some(url) = opts.rerank_url.as_deref().filter(|s| !s.trim().is_empty()) {
         args.push("--rerank-url".to_owned());
+        args.push(url.trim().to_owned());
+    }
+    if let Some(url) = opts
+        .memory_model_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        args.push("--memory-model-url".to_owned());
         args.push(url.trim().to_owned());
     }
     if let Some(p) = opts.pipeline.as_deref().filter(|s| !s.trim().is_empty()) {

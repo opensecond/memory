@@ -96,6 +96,21 @@ impl HttpReranker {
         })
     }
 
+    /// Returns the resolved rerank endpoint URL.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Returns the optional model identifier, if configured.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Returns the optional Bearer API key, if configured.
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+
     /// Calls `POST <endpoint>` and reorders `hits` by cross-encoder `relevance_score`.
     ///
     /// # Errors

@@ -260,6 +260,18 @@ impl HttpMemoryModel {
         &self.model
     }
 
+    /// Returns the resolved chat-completions endpoint URL.
+    #[must_use]
+    pub fn endpoint_url(&self) -> &str {
+        &self.endpoint_url
+    }
+
+    /// Returns the optional Bearer API key, if configured.
+    #[must_use]
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+
     /// Returns the backend label recorded in `consolidation_cursors`.
     #[must_use]
     pub fn backend_label(&self) -> String {

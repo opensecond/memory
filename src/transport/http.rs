@@ -45,6 +45,8 @@ pub struct HealthInfo {
     pub reranker_enabled: bool,
     /// Whether an HTTP write-time fact extractor is configured.
     pub extractor_enabled: bool,
+    /// Whether a local cognitive memory model (e.g. `opensecond-memory-4b-v1`) is configured.
+    pub memory_model_enabled: bool,
 }
 
 impl HealthInfo {
@@ -62,6 +64,7 @@ impl HealthInfo {
             embeddings_enabled: engine.has_embeddings(),
             reranker_enabled: engine.has_http_reranker(),
             extractor_enabled: engine.has_http_extractor(),
+            memory_model_enabled: engine.has_memory_model(),
         }
     }
 }

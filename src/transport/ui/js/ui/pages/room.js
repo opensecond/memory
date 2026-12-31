@@ -5,6 +5,7 @@ import { clock, dayHeading, fullDate, humanise, plainTitle } from '../../client/
 import { useMemory, useMemoryStore } from '../context.js';
 import { html, useEffect, useMemo, useState } from '../../../vendor/preact-htm.js';
 import { Icon, SpaceTag } from '../components/bits.js';
+import { ModelsHealthPanel } from '../components/models.js';
 
 const TABS = [
   { page: 'connect', icon: 'plug', label: 'Connect', title: 'Connect your apps' },
@@ -32,13 +33,14 @@ export function Connect({ plain = false }) {
   const store = useMemoryStore();
   const [setup, setSetup] = useState(null);
   const [app, setApp] = useState(0);
-  const auth = useMemory((s) => s.auth);
+  const { auth, modelsHealth } = useMemory((s) => ({ auth: s.auth, modelsHealth: s.modelsHealth }));
   useEffect(() => { store.client.setup().then(setSetup, () => {}); }, [store]);
   if (!setup) return null;
   const client = setup.clients[app];
   const [where, command] = client.hint.replace(/\.$/, '').split('. Or run: ');
   return html`<div class="connect">
     ${!plain && html`<p class="lead">Every app you connect shares this one memory. What one learns, the others know.</p>`}
+    ${!plain && modelsHealth && !modelsHealth.all_ready && html`<${ModelsHealthPanel} compact title="Required models" />`}
     <div class="apps" role="tablist" aria-label="App">${setup.clients.map((c, i) => html`
       <button type="button" role="tab" aria-selected=${i === app} onClick=${() => setApp(i)}>${c.label}</button>`)}</div>
     <div class="snippet" role="tabpanel" aria-label=${client.label}>
@@ -109,11 +111,7 @@ export function Engine() {
   };
   return html`<div class="engine">
     <p class="lead">A question passes through these parts. <b>Watch</b> lets a part run and be measured without changing any answer.</p>
-    <ul class="helpers">
-      <${Helper} on=${health.embeddings_enabled} name="Meaning model" yes="Connected" no="Not connected: search uses words and links only" />
-      <${Helper} on=${health.reranker_enabled} name="Second reader" yes="Connected: it re-reads the best matches" no="Not connected" />
-      <${Helper} on=${health.extractor_enabled} name="Note taker" yes="Connected: it pulls facts out of long texts" no="Not connected: long texts are split by line" />
-    </ul>
+    <${ModelsHealthPanel} title="Local models" />
     ${stages.map((stage) => html`<section key=${stage.title}><h2>${stage.title}</h2>
       ${stage.parts.map((part) => html`<div class="part" key=${part.id} data-mode=${part.mode}>
         <div><b>${part.name}</b><p>${part.id === 'vector' && !health.embeddings_enabled ? 'Needs a meaning model. ' : ''}${part.about}</p><code title=${part.detail}>${part.id}</code></div>
@@ -123,8 +121,6 @@ export function Engine() {
     <p class="fine">Changes last until the service restarts.</p>
   </div>`;
 }
-
-const Helper = ({ on, name, yes, no }) => html`<li data-on=${on}><span class="lamp"></span><b>${name}</b><span>${on ? yes : no}</span></li>`;
 
 function arrange(manifest) {
   const { ingest_stages: ingest, primary_retrievers: primary, expansion_retrievers: expansion, fusion, reranker, abstention_gate: gate } = manifest;

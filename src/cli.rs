@@ -682,6 +682,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 readonly: cli.readonly,
                 embed_url: cli.embed_url,
                 rerank_url: cli.rerank_url,
+                memory_model_url: cli.memory_model_url,
                 pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
                 http_url: args.http,
                 http_auth: HttpAuth::Bearer,

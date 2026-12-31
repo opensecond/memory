@@ -23,6 +23,7 @@ use crate::pipeline::context::ModuleMode;
 use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
 use crate::store::{MAX_LISTED_FACTS, MemoryEngine, now_unix_secs};
 use crate::transport::http::{HttpState, check_auth, unauthorized};
+use crate::transport::models_health::ConfiguredModelsSnapshot;
 use crate::types::{
     AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, ForgetRequest,
     GraphLinkRequest, IngestRequest, LessonRecord, LogLessonRequest, RecallRequest,
@@ -69,6 +70,7 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         .route("/api/review", post(review_handler))
         .route("/api/modules", get(modules_handler))
         .route("/api/modules/mode", post(set_module_mode_handler))
+        .route("/api/models/health", get(models_health_handler))
         .route("/api/rollups", get(rollups_handler))
         .route("/api/consolidate", post(consolidate_handler))
         .route("/api/setup", get(setup_handler))
@@ -985,6 +987,18 @@ async fn modules_handler(State(state): State<HttpState>, headers: HeaderMap) -> 
         })),
     )
         .into_response()
+}
+
+async fn models_health_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let snapshot = {
+        let guard = state.server.lock().await;
+        ConfiguredModelsSnapshot::from_engine(guard.engine())
+    };
+    let report = snapshot.probe().await;
+    (StatusCode::OK, axum::Json(report)).into_response()
 }
 
 #[derive(Debug, Deserialize)]

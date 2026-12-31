@@ -75,6 +75,16 @@ impl EmbedClient {
         &self.config.model
     }
 
+    /// Returns the configured embedding endpoint URL.
+    pub fn url(&self) -> &str {
+        &self.config.url
+    }
+
+    /// Returns the optional Bearer API key, if configured.
+    pub fn api_key(&self) -> Option<&str> {
+        self.config.api_key.as_deref()
+    }
+
     /// Requests an embedding vector for `text`.
     ///
     /// Supports both OpenAI-compatible (`{ "data": [{ "embedding": [...] }] }`) and Ollama

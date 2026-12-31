@@ -5,6 +5,7 @@ import { useMemory, useMemoryStore } from '../context.js';
 import { html, useEffect } from '../vendor/preact-htm.js';
 import { Icon, IconButton, Keys, Mark, modKey } from './bits.js';
 import { Composer } from './composer.js';
+import { ModelsPill } from './models.js';
 import { Palette } from './palette.js';
 import { Reader } from './reader.js';
 import { SpaceSwitcher } from './spaces.js';
@@ -44,6 +45,7 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
       <nav class="seg" aria-label="Pages">${TABS.map((tab) => html`
         <a href=${store.linkTo(tab.page)} aria-current=${current(tab)} onClick=${navClick(tab.page)}>${tab.label}</a>`)}</nav>
       <div class="bar-end">
+        <${ModelsPill} onClick=${navClick('engine')} />
         <button type="button" class="find" onClick=${() => store.openPalette()} aria-label="Find, ask or do"><${Icon} name="search" size=${17} /><span>Find or ask</span><${Keys} keys="mod K" /></button>
         ${writable && html`<button type="button" class="btn remember" onClick=${() => store.compose()}><${Icon} name="plus" size=${17} /><span>Remember</span></button>`}
         <${ThemeButton} />

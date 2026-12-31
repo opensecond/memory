@@ -37,6 +37,22 @@ function makeMockTransport(spaceName, facts) {
       if (path.startsWith('facts?')) return { facts };
       if (path.startsWith('map')) return { ideas: [], links: [], near: [], basis: {} };
       if (path.startsWith('lessons')) return { lessons: [] };
+      if (path === 'models/health') {
+        return {
+          checked_at: 1_750_000_000,
+          all_ready: true,
+          ready_count: 3,
+          required_count: 3,
+          models_dir: '~/.opensecond-memory/models',
+          install_all_command: 'install.sh --models all',
+          update_command: 'install.sh --update --models all',
+          models: [
+            { id: 'embeddings', label: 'Embeddings', required: true, status: 'ready' },
+            { id: 'reranker', label: 'Cross-Encoder Reranker', required: true, status: 'ready' },
+            { id: 'memory_model', label: 'Cognitive Memory 4B', required: true, status: 'ready' },
+          ],
+        };
+      }
       if (path === 'recall') {
         return { hits: [], elapsed_ms: 12, used_embeddings: true, reranked: true, abstained: false };
       }
@@ -114,6 +130,8 @@ test('two MemoryStore instances remain 100% isolated with independent Spaces and
 
   assert.equal(storeA.get().phase, 'ready');
   assert.equal(storeB.get().phase, 'ready');
+  assert.equal(storeA.get().modelsHealth?.all_ready, true);
+  assert.equal(storeA.get().modelsHealth?.ready_count, 3);
   assert.equal(shownMemories(storeA.get())[0].id, 'alpha/general/one');
   assert.equal(shownMemories(storeB.get())[0].id, 'beta/general/two');
 
