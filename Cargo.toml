@@ -6,6 +6,8 @@ members = [
     "crates/memory-security",
     "crates/memory-auth",
     "crates/memory-jobs",
+    "crates/memory-models",
+    "crates/memory-telemetry",
     "stores/sqlite",
     "stores/postgres",
     "stores/blobs",
@@ -35,12 +37,15 @@ opensecond-rebac = { git = "https://github.com/opensecond/runtime", rev = "1d11e
 opensecond-capability = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-vault = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-durable = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-model-gateway = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-runtime-identity = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-memory-sdk = { path = "crates/memory-sdk" }
 opensecond-memory-kernel = { path = "crates/memory-kernel" }
 opensecond-memory-security = { path = "crates/memory-security" }
 opensecond-memory-auth = { path = "crates/memory-auth" }
 opensecond-memory-jobs = { path = "crates/memory-jobs" }
+opensecond-memory-models = { path = "crates/memory-models" }
+opensecond-memory-telemetry = { path = "crates/memory-telemetry" }
 opensecond-memory-sqlite = { path = "stores/sqlite" }
 opensecond-memory-postgres = { path = "stores/postgres" }
 opensecond-memory-blobs = { path = "stores/blobs" }
@@ -106,6 +111,8 @@ opensecond-memory-kernel = { workspace = true }
 opensecond-memory-security = { workspace = true }
 opensecond-memory-auth = { workspace = true }
 opensecond-memory-jobs = { workspace = true }
+opensecond-memory-models = { workspace = true }
+opensecond-memory-telemetry = { workspace = true }
 opensecond-memory-sqlite = { workspace = true, optional = true }
 opensecond-memory-postgres = { workspace = true, optional = true }
 opensecond-memory-blobs = { workspace = true }

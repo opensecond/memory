@@ -105,6 +105,7 @@ pub(crate) struct HttpState {
     pub(crate) health: HealthInfo,
     pub(crate) session_seq: Arc<AtomicU64>,
     pub(crate) security: Arc<HttpSecurityConfig>,
+    pub(crate) metrics: Arc<opensecond_memory_telemetry::MetricsRegistry>,
 }
 
 /// Builds the Axum router serving the standalone Web UI (`/` + `/api/*`), `/health`, and
@@ -135,9 +136,11 @@ pub fn build_router_with_security(
         health,
         session_seq: Arc::new(AtomicU64::new(1)),
         security: Arc::new(security),
+        metrics: Arc::new(opensecond_memory_telemetry::MetricsRegistry::new()),
     };
     Router::new()
         .route("/health", get(health_handler))
+        .route("/metrics", get(metrics_handler))
         .route("/api/v1/capabilities", get(capabilities_handler))
         .route(
             "/mcp",
@@ -354,6 +357,21 @@ fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
     (StatusCode::OK, axum::Json(state.health))
+}
+
+async fn metrics_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        state.metrics.render_prometheus(),
+    )
+        .into_response()
 }
 
 async fn capabilities_handler() -> impl IntoResponse {

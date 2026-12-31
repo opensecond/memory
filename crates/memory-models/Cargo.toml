@@ -1,0 +1,18 @@
+[package]
+name = "opensecond-memory-models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Enterprise BYOM model registry, 3-layer hot-reloadable Model Catalog over opensecond-model-gateway, transactional FinOps budget metering, failover circuit breakers, and background concurrency governance for opensecond-memory."
+repository.workspace = true
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+opensecond-model-gateway = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

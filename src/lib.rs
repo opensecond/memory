@@ -10,6 +10,7 @@ pub use opensecond_memory_auth as auth;
 pub use opensecond_memory_blobs as blobs;
 pub use opensecond_memory_jobs as jobs;
 pub use opensecond_memory_kernel::{cognition, mnemonic};
+pub use opensecond_memory_models as models;
 pub use opensecond_memory_plugin_vector::{affinity, embed};
 #[cfg(feature = "postgres")]
 pub use opensecond_memory_postgres::{schema as postgres_schema, store as postgres_store};
@@ -17,6 +18,7 @@ pub use opensecond_memory_sdk::{enterprise, error, space, types};
 pub use opensecond_memory_security as security;
 #[cfg(feature = "sqlite")]
 pub use opensecond_memory_sqlite::schema;
+pub use opensecond_memory_telemetry as telemetry;
 
 #[cfg(feature = "sqlite")]
 pub mod cli;
