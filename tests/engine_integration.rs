@@ -1945,3 +1945,147 @@ async fn ingest_write_gate_dedup_and_idempotent_markdown_import() {
     assert_eq!(imp2.stored, 0);
     assert_eq!(imp2.skipped_noop, 2);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn hierarchical_consolidation_persists_isolates_spaces_and_scrubs_on_forget() {
+    use opensecond_memory::pipeline::MemoryPipeline;
+    use opensecond_memory::types::RollupKind;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("consolidate.db");
+
+    let mut engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+
+    let f_orchid = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("sess_1".to_owned()),
+                title: Some("[2025-05-02] Nursery visit".to_owned()),
+                value: "user: I bought a purple orchid at the neighborhood nursery today.\nassistant: Enjoy your orchid!".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let _f_snake = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("sess_2".to_owned()),
+                title: Some("[2025-05-11] Gift".to_owned()),
+                value:
+                    "user: My sister gifted me a snake plant and a basil plant.\nassistant: Lovely!"
+                        .to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 86_400,
+        )
+        .unwrap();
+    // Separate tenant Space must never leak into personal rollups.
+    let _f_secret = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("tenant_b".to_owned()),
+                subject: Some("sess_b1".to_owned()),
+                title: Some("[2025-05-12] Secret Greenhouse".to_owned()),
+                value: "user: I bought a rare monstera in tenant_b secret greenhouse.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 90_000,
+        )
+        .unwrap();
+
+    // 1. Dry-run preview does not persist rows.
+    let dry = engine
+        .consolidate_space_at(Some("personal"), true, true, DAY0 + 100_000)
+        .unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.episode_cards, 2);
+    assert!(dry.living_rollups >= 2);
+    let before = engine.list_rollups(Some("personal"), None).unwrap();
+    assert_eq!(before.living_rollups.len(), 0);
+
+    // 2. Real consolidation persists L1 Episode Cards + L2 Living Rollups strictly scoped to personal.
+    let rep = engine
+        .consolidate_space_at(Some("personal"), false, true, DAY0 + 100_000)
+        .unwrap();
+    assert!(!rep.dry_run);
+    assert_eq!(rep.episode_cards, 2);
+    assert!(
+        rep.rollups
+            .iter()
+            .any(|r| r.kind == RollupKind::CategoryInventory && r.rollup_key == "plant")
+    );
+    assert!(
+        rep.rollups
+            .iter()
+            .any(|r| r.kind == RollupKind::TopicArc && r.rollup_key == "__topic_arc__")
+    );
+    for r in &rep.rollups {
+        assert!(!r.body_md.contains("monstera") && !r.body_md.contains("tenant_b"));
+    }
+
+    // 3. Reopening the DB hydrates persisted rollups cleanly.
+    drop(engine);
+    let mut reopened = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None)
+        .unwrap()
+        .with_pipeline(MemoryPipeline::multi_subsystem());
+    reopened.hydrate_pipeline().unwrap();
+    let matched = reopened
+        .matching_rollups(Some("personal"), "How many plants did I acquire?", 3)
+        .unwrap();
+    assert!(
+        matched
+            .iter()
+            .any(|r| r.kind == RollupKind::CategoryInventory && r.body_md.contains("orchid")),
+        "reopened DB must hydrate persisted plant rollup, got: {matched:?}"
+    );
+
+    // 4. Mandatory cascading forget scrubs f_orchid from SQLite episode_cards, living_rollups, AND live cache!
+    reopened
+        .forget_at(
+            ForgetRequest {
+                space: Some("personal".to_owned()),
+                fact_id: f_orchid.fact.id.clone(),
+                reason: Some("privacy test".to_owned()),
+            },
+            DAY0 + 200_000,
+        )
+        .unwrap();
+
+    let after_db = reopened.list_rollups(Some("personal"), None).unwrap();
+    for card in &after_db.episode_cards {
+        assert!(
+            !card.source_fact_ids.contains(&f_orchid.fact.id),
+            "forgotten fact leaked into SQLite episode_card: {card:?}"
+        );
+    }
+    for rollup in &after_db.living_rollups {
+        assert!(
+            !rollup.source_fact_ids.contains(&f_orchid.fact.id)
+                && !rollup.body_md.contains("orchid")
+                && !rollup.body_md.contains(&f_orchid.fact.id),
+            "forgotten fact leaked into SQLite living_rollup: {rollup:?}"
+        );
+    }
+    let after_live = reopened
+        .matching_rollups(Some("personal"), "How many plants did I acquire?", 3)
+        .unwrap();
+    for rollup in &after_live {
+        assert!(
+            !rollup.source_fact_ids.contains(&f_orchid.fact.id)
+                && !rollup.body_md.contains("orchid"),
+            "forgotten fact leaked into live pipeline rollup: {rollup:?}"
+        );
+    }
+    assert!(
+        after_live
+            .iter()
+            .any(|r| r.body_md.contains("snake plant") || r.body_md.contains("basil")),
+        "surviving facts must remain intact after scrubbing f_orchid: {after_live:?}"
+    );
+}

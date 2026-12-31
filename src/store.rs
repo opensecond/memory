@@ -22,6 +22,10 @@ use crate::mnemonic::{
     make_concept_state, parse_link_kind, parse_review_outcome, spreading_activation,
 };
 use crate::pipeline::abstention::AbstentionGate;
+use crate::pipeline::consolidator::{
+    ConsolidationOutput, consolidate_facts_deterministic, scrub_episode_card_for_facts,
+    scrub_rollup_for_facts, select_matching_rollups,
+};
 use crate::pipeline::context::{ForgetEvent, IngestEvent, ModuleMode, RecallContext, StoreView};
 use crate::pipeline::extractor::{ExtractorConfig, HttpFactExtractor};
 use crate::pipeline::fusion::FusionPolicy;
@@ -32,11 +36,12 @@ use crate::pipeline::{MemoryPipeline, PipelineManifest, PipelineRecallOutcome};
 use crate::schema::init_connection;
 use crate::space::AccessPolicy;
 use crate::types::{
-    AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, FactStatus,
-    ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
-    LessonRecord, LessonStatus, LogLessonRequest, MemoryStats, ProfileView, RecallRequest,
+    AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, ConsolidationCursor,
+    ConsolidationReport, EpisodeCard, EpisodeItem, FactRecord, FactStatus, ForgetReceipt,
+    ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView, LessonRecord,
+    LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, ProfileView, RecallRequest,
     RecallResponse, RememberReceipt, RememberRequest, RetentionItemView, RetentionReviewReceipt,
-    RevisionHistoryEntry, SpaceSummary,
+    RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
 };
 
 const MAX_AUTO_REINFORCE: usize = 5;
@@ -210,6 +215,15 @@ impl MemoryEngine {
                 })?;
                 hydrated += 1;
             }
+            let persisted_cards = self.load_episode_cards_raw(&space)?;
+            let persisted_rollups = self.load_living_rollups_raw(&space, None)?;
+            if !persisted_cards.is_empty() || !persisted_rollups.is_empty() {
+                self.pipeline.load_persisted_consolidation(
+                    &space,
+                    persisted_cards,
+                    persisted_rollups,
+                );
+            }
         }
         Ok(hydrated)
     }
@@ -381,6 +395,459 @@ impl MemoryEngine {
     ) -> Result<Vec<crate::pipeline::TimelineEntry>, MemoryError> {
         let space = self.policy.resolve_space(space)?;
         Ok(self.pipeline.timeline_arc(&space, max_entries))
+    }
+
+    /// Returns matching Level-2 [`LivingRollup`]s for `query` inside `space` (combining persisted
+    /// SQLite rollups with the live [`crate::pipeline::ConsolidationSubsystem`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] if `space` is not authorized by [`AccessPolicy`] or SQLite fails.
+    pub fn matching_rollups(
+        &self,
+        space: Option<&str>,
+        query: &str,
+        max_rollups: usize,
+    ) -> Result<Vec<LivingRollup>, MemoryError> {
+        let space = self.policy.resolve_space(space)?;
+        let from_pipeline = self.pipeline.matching_rollups(&space, query, max_rollups);
+        if !from_pipeline.is_empty() {
+            return Ok(from_pipeline);
+        }
+        let persisted = self.load_living_rollups_raw(&space, None)?;
+        Ok(select_matching_rollups(&persisted, query, max_rollups))
+    }
+
+    /// Lists persisted Level-1 [`EpisodeCard`]s, Level-2 [`LivingRollup`]s, and consolidation
+    /// cursors for one Space or across all visible Spaces (`space = Some("*")` or `None`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on unauthorized Space or SQLite failure.
+    pub fn list_rollups(
+        &self,
+        space: Option<&str>,
+        kind: Option<RollupKind>,
+    ) -> Result<RollupsView, MemoryError> {
+        let (label, target_spaces) = match space.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("*") => ("*".to_owned(), self.visible_spaces()?),
+            Some(sp) => {
+                let resolved = self.policy.resolve_space(Some(sp))?;
+                (resolved.clone(), vec![resolved])
+            }
+        };
+
+        let mut episode_cards = Vec::new();
+        let mut living_rollups = Vec::new();
+        let mut cursors = Vec::new();
+        for sp in &target_spaces {
+            episode_cards.extend(self.load_episode_cards_raw(sp)?);
+            living_rollups.extend(self.load_living_rollups_raw(sp, kind)?);
+            if let Some(c) = self.load_consolidation_cursor_raw(sp)? {
+                cursors.push(c);
+            }
+        }
+        Ok(RollupsView {
+            space: label,
+            episode_cards,
+            living_rollups,
+            cursors,
+        })
+    }
+
+    /// Runs deterministic hierarchical consolidation (`L0 -> L1 -> L2`) for `space` at the current
+    /// wall-clock timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only / Space refusal or SQLite error.
+    pub fn consolidate_space(
+        &mut self,
+        space: Option<&str>,
+        dry_run: bool,
+        include_rollups: bool,
+    ) -> Result<ConsolidationReport, MemoryError> {
+        self.consolidate_space_at(space, dry_run, include_rollups, now_unix_secs())
+    }
+
+    /// Runs deterministic hierarchical consolidation (`L0 -> L1 -> L2`) for `space` at `now_secs`.
+    ///
+    /// When `dry_run` is `true`, computes and returns the report without mutating SQLite or the
+    /// live pipeline cache (permitted even in read-only mode).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on unauthorized Space, read-only refusal (when `!dry_run`), or
+    /// SQLite failure.
+    pub fn consolidate_space_at(
+        &mut self,
+        space: Option<&str>,
+        dry_run: bool,
+        include_rollups: bool,
+        now_secs: i64,
+    ) -> Result<ConsolidationReport, MemoryError> {
+        let resolved = if dry_run {
+            self.policy.resolve_space(space)?
+        } else {
+            self.policy.resolve_write_space(space)?
+        };
+        let active = self.list_active_facts(&resolved)?;
+        let out = consolidate_facts_deterministic(&resolved, &active, now_secs);
+        self.persist_consolidation_output_at(
+            Some(&resolved),
+            "heuristic",
+            &out,
+            active.len(),
+            dry_run,
+            include_rollups,
+            now_secs,
+        )
+    }
+
+    /// Persists a precomputed [`ConsolidationOutput`] (e.g. from deterministic or async HTTP LLM
+    /// consolidation) into SQLite `episode_cards`, `living_rollups`, and `consolidation_cursors`
+    /// and loads it into the live [`MemoryPipeline`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on unauthorized Space, read-only refusal (when `!dry_run`), or
+    /// SQLite failure.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn persist_consolidation_output_at(
+        &mut self,
+        space: Option<&str>,
+        backend: &str,
+        out: &ConsolidationOutput,
+        facts_scanned: usize,
+        dry_run: bool,
+        include_rollups: bool,
+        now_secs: i64,
+    ) -> Result<ConsolidationReport, MemoryError> {
+        let resolved = if dry_run {
+            self.policy.resolve_space(space)?
+        } else {
+            self.policy.resolve_write_space(space)?
+        };
+
+        let mut rollup_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for r in &out.living_rollups {
+            *rollup_counts.entry(r.kind.as_str().to_owned()).or_insert(0) += 1;
+        }
+
+        if !dry_run {
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "DELETE FROM episode_cards WHERE space = ?1",
+                params![resolved],
+            )?;
+            tx.execute(
+                "DELETE FROM living_rollups WHERE space = ?1",
+                params![resolved],
+            )?;
+
+            for card in &out.episode_cards {
+                #[allow(clippy::cast_possible_wrap)]
+                tx.execute(
+                    "INSERT INTO episode_cards (
+                        id, space, session_id, seq_start, seq_end, occurred_at, title,
+                        summary_md, entities_json, categories_json, items_json, denials_json,
+                        source_fact_ids_json, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                        ?8, ?9, ?10, ?11, ?12, ?13, ?14
+                     )",
+                    params![
+                        card.id,
+                        resolved,
+                        card.session_id,
+                        card.seq_start as i64,
+                        card.seq_end as i64,
+                        card.occurred_at,
+                        card.title,
+                        card.summary_md,
+                        serde_json::to_string(&card.entities)?,
+                        serde_json::to_string(&card.categories)?,
+                        serde_json::to_string(&card.items)?,
+                        serde_json::to_string(&card.denials)?,
+                        serde_json::to_string(&card.source_fact_ids)?,
+                        card.updated_at,
+                    ],
+                )?;
+            }
+
+            for rollup in &out.living_rollups {
+                #[allow(clippy::cast_possible_wrap)]
+                tx.execute(
+                    "INSERT INTO living_rollups (
+                        space, kind, rollup_key, title, body_md, item_count,
+                        source_fact_ids_json, version, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        resolved,
+                        rollup.kind.as_str(),
+                        rollup.rollup_key,
+                        rollup.title,
+                        rollup.body_md,
+                        rollup.item_count as i64,
+                        serde_json::to_string(&rollup.source_fact_ids)?,
+                        rollup.version as i64,
+                        rollup.updated_at,
+                    ],
+                )?;
+            }
+
+            let max_updated = out
+                .episode_cards
+                .iter()
+                .map(|c| c.updated_at)
+                .max()
+                .unwrap_or(0);
+            #[allow(clippy::cast_possible_wrap)]
+            tx.execute(
+                "INSERT INTO consolidation_cursors (
+                    space, consolidated_count, last_fact_updated_at, backend, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(space) DO UPDATE SET
+                    consolidated_count = excluded.consolidated_count,
+                    last_fact_updated_at = excluded.last_fact_updated_at,
+                    backend = excluded.backend,
+                    updated_at = excluded.updated_at",
+                params![
+                    resolved,
+                    facts_scanned as i64,
+                    max_updated,
+                    backend,
+                    now_secs
+                ],
+            )?;
+            tx.commit()?;
+
+            self.pipeline.load_persisted_consolidation(
+                &resolved,
+                out.episode_cards.clone(),
+                out.living_rollups.clone(),
+            );
+        }
+
+        Ok(ConsolidationReport {
+            space: resolved,
+            backend: backend.to_owned(),
+            dry_run,
+            facts_scanned,
+            episode_cards: out.episode_cards.len(),
+            living_rollups: out.living_rollups.len(),
+            rollup_counts,
+            rollups: if include_rollups {
+                out.living_rollups.clone()
+            } else {
+                Vec::new()
+            },
+            consolidated_at: now_secs,
+        })
+    }
+
+    fn scrub_consolidation_for_facts(
+        &self,
+        space: &str,
+        dead_fact_ids: &[&str],
+        now_secs: i64,
+    ) -> Result<(), MemoryError> {
+        if dead_fact_ids.is_empty() {
+            return Ok(());
+        }
+        let dead: BTreeSet<&str> = dead_fact_ids.iter().copied().collect();
+
+        // Scrub L1 episode_cards immediately.
+        let cards = self.load_episode_cards_raw(space)?;
+        for card in cards {
+            if !card
+                .source_fact_ids
+                .iter()
+                .any(|id| dead.contains(id.as_str()))
+            {
+                continue;
+            }
+            if let Some(updated) = scrub_episode_card_for_facts(&card, &dead, now_secs) {
+                self.conn.execute(
+                    "UPDATE episode_cards
+                     SET categories_json = ?1, items_json = ?2, denials_json = ?3,
+                         source_fact_ids_json = ?4, updated_at = ?5
+                     WHERE space = ?6 AND id = ?7",
+                    params![
+                        serde_json::to_string(&updated.categories)?,
+                        serde_json::to_string(&updated.items)?,
+                        serde_json::to_string(&updated.denials)?,
+                        serde_json::to_string(&updated.source_fact_ids)?,
+                        updated.updated_at,
+                        space,
+                        updated.id,
+                    ],
+                )?;
+            } else {
+                self.conn.execute(
+                    "DELETE FROM episode_cards WHERE space = ?1 AND id = ?2",
+                    params![space, card.id],
+                )?;
+            }
+        }
+
+        // Scrub L2 living_rollups immediately (stripping every line referencing fact:<dead_id>).
+        let rollups = self.load_living_rollups_raw(space, None)?;
+        for rollup in rollups {
+            if !rollup
+                .source_fact_ids
+                .iter()
+                .any(|id| dead.contains(id.as_str()))
+            {
+                continue;
+            }
+            if let Some(updated) = scrub_rollup_for_facts(&rollup, &dead, now_secs) {
+                #[allow(clippy::cast_possible_wrap)]
+                self.conn.execute(
+                    "UPDATE living_rollups
+                     SET body_md = ?1, item_count = ?2, source_fact_ids_json = ?3,
+                         version = ?4, updated_at = ?5
+                     WHERE space = ?6 AND kind = ?7 AND rollup_key = ?8",
+                    params![
+                        updated.body_md,
+                        updated.item_count as i64,
+                        serde_json::to_string(&updated.source_fact_ids)?,
+                        updated.version as i64,
+                        updated.updated_at,
+                        space,
+                        updated.kind.as_str(),
+                        updated.rollup_key,
+                    ],
+                )?;
+            } else {
+                self.conn.execute(
+                    "DELETE FROM living_rollups
+                     WHERE space = ?1 AND kind = ?2 AND rollup_key = ?3",
+                    params![space, rollup.kind.as_str(), rollup.rollup_key],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_episode_cards_raw(&self, space: &str) -> Result<Vec<EpisodeCard>, MemoryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space, session_id, seq_start, seq_end, occurred_at, title, summary_md,
+                    entities_json, categories_json, items_json, denials_json, source_fact_ids_json,
+                    updated_at
+             FROM episode_cards
+             WHERE space = ?1
+             ORDER BY seq_start ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![space], |row| {
+            let entities_s: String = row.get(8)?;
+            let cats_s: String = row.get(9)?;
+            let items_s: String = row.get(10)?;
+            let denials_s: String = row.get(11)?;
+            let src_s: String = row.get(12)?;
+            #[allow(clippy::cast_sign_loss)]
+            Ok(EpisodeCard {
+                id: row.get(0)?,
+                space: row.get(1)?,
+                session_id: row.get(2)?,
+                seq_start: row.get::<_, i64>(3)?.max(0) as u64,
+                seq_end: row.get::<_, i64>(4)?.max(0) as u64,
+                occurred_at: row.get(5)?,
+                title: row.get(6)?,
+                summary_md: row.get(7)?,
+                entities: serde_json::from_str(&entities_s).unwrap_or_default(),
+                categories: serde_json::from_str(&cats_s).unwrap_or_default(),
+                items: serde_json::from_str::<Vec<EpisodeItem>>(&items_s).unwrap_or_default(),
+                denials: serde_json::from_str(&denials_s).unwrap_or_default(),
+                source_fact_ids: serde_json::from_str(&src_s).unwrap_or_default(),
+                updated_at: row.get(13)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    fn load_living_rollups_raw(
+        &self,
+        space: &str,
+        kind: Option<RollupKind>,
+    ) -> Result<Vec<LivingRollup>, MemoryError> {
+        let mut out = Vec::new();
+        let sql = if kind.is_some() {
+            "SELECT space, kind, rollup_key, title, body_md, item_count, source_fact_ids_json,
+                    version, updated_at
+             FROM living_rollups
+             WHERE space = ?1 AND kind = ?2
+             ORDER BY item_count DESC, rollup_key ASC"
+        } else {
+            "SELECT space, kind, rollup_key, title, body_md, item_count, source_fact_ids_json,
+                    version, updated_at
+             FROM living_rollups
+             WHERE space = ?1
+             ORDER BY kind ASC, item_count DESC, rollup_key ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Option<LivingRollup>> {
+            let kind_s: String = row.get(1)?;
+            let Ok(parsed_kind) = kind_s.parse::<RollupKind>() else {
+                return Ok(None);
+            };
+            let src_s: String = row.get(6)?;
+            #[allow(clippy::cast_sign_loss)]
+            Ok(Some(LivingRollup {
+                space: row.get(0)?,
+                kind: parsed_kind,
+                rollup_key: row.get(2)?,
+                title: row.get(3)?,
+                body_md: row.get(4)?,
+                item_count: usize::try_from(row.get::<_, i64>(5)?.max(0)).unwrap_or(0),
+                source_fact_ids: serde_json::from_str(&src_s).unwrap_or_default(),
+                version: row.get::<_, i64>(7)?.max(1) as u64,
+                updated_at: row.get(8)?,
+            }))
+        };
+        if let Some(k) = kind {
+            for r in stmt.query_map(params![space, k.as_str()], map_row)? {
+                if let Some(rollup) = r? {
+                    out.push(rollup);
+                }
+            }
+        } else {
+            for r in stmt.query_map(params![space], map_row)? {
+                if let Some(rollup) = r? {
+                    out.push(rollup);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn load_consolidation_cursor_raw(
+        &self,
+        space: &str,
+    ) -> Result<Option<ConsolidationCursor>, MemoryError> {
+        self.conn
+            .query_row(
+                "SELECT space, consolidated_count, last_fact_updated_at, backend, updated_at
+                 FROM consolidation_cursors
+                 WHERE space = ?1",
+                params![space],
+                |row| {
+                    Ok(ConsolidationCursor {
+                        space: row.get(0)?,
+                        consolidated_count: usize::try_from(row.get::<_, i64>(1)?.max(0))
+                            .unwrap_or(0),
+                        last_fact_updated_at: row.get(2)?,
+                        backend: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Grounds, revises, persists, and optionally embeds a new memory fact.
@@ -634,6 +1101,14 @@ impl MemoryEngine {
                 params![fact.id, now_secs, space, old_id],
             )?;
             self.delete_fts_row(&space, old_id)?;
+        }
+        if !belief.superseded_fact_ids.is_empty() {
+            let dead_refs: Vec<&str> = belief
+                .superseded_fact_ids
+                .iter()
+                .map(String::as_str)
+                .collect();
+            self.scrub_consolidation_for_facts(&space, &dead_refs, now_secs)?;
         }
         for peer_id in &belief.contested_fact_ids {
             self.conn.execute(
@@ -1049,6 +1524,7 @@ impl MemoryEngine {
             "DELETE FROM retention_states WHERE space = ?1 AND item_id = ?2",
             params![space, fact_id],
         )?;
+        self.scrub_consolidation_for_facts(&space, &[fact_id], now_secs)?;
 
         for peer_id in &restored_fact_ids {
             self.conn.execute(

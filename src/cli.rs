@@ -179,6 +179,9 @@ pub enum Commands {
     /// Fast lifecycle hooks (`session-start`, `user-prompt`, `session-end`) for coding agents.
     Hook(HookArgs),
 
+    /// Run hierarchical L0->L1->L2 memory consolidation (Episode Cards & Living Rollups) or inspect persisted rollups.
+    Consolidate(ConsolidateArgs),
+
     /// Print a ready-to-paste MCP configuration snippet for a coding client.
     Setup(SetupArgs),
 }
@@ -559,6 +562,35 @@ pub enum HookEvent {
         #[arg(long, value_enum, default_value_t = HookFormat::Text)]
         format: HookFormat,
     },
+}
+
+/// Arguments for `consolidate`.
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ConsolidateArgs {
+    /// Target Space (defaults to the active write/default Space).
+    #[arg(long)]
+    pub space: Option<String>,
+
+    /// Consolidate every visible Space instead of only the active write Space.
+    #[arg(long)]
+    pub all_spaces: bool,
+
+    /// Preview consolidation results without writing `episode_cards` / `living_rollups` to SQLite.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Inspect currently persisted L1 episode cards & L2 living rollups without running a new pass.
+    #[arg(long)]
+    pub list_only: bool,
+
+    /// Include full rendered L2 rollup bodies in the output.
+    #[arg(long)]
+    pub show_rollups: bool,
+
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `setup`.
@@ -1188,6 +1220,81 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 }
             }
         },
+        Commands::Consolidate(args) => {
+            if args.list_only {
+                let space_arg = if args.all_spaces {
+                    Some("*")
+                } else {
+                    args.space.as_deref()
+                };
+                let view = engine.list_rollups(space_arg, None)?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&view)?);
+                } else {
+                    println!(
+                        "Rollups ({}): {} episode cards, {} living rollups",
+                        view.space,
+                        view.episode_cards.len(),
+                        view.living_rollups.len()
+                    );
+                    for r in &view.living_rollups {
+                        println!(
+                            "- [{}] {} ({} items, v{})",
+                            r.kind, r.title, r.item_count, r.version
+                        );
+                        if args.show_rollups {
+                            for line in r.body_md.lines() {
+                                println!("    {line}");
+                            }
+                        }
+                    }
+                }
+            } else {
+                let target_spaces: Vec<Option<String>> = if args.all_spaces {
+                    engine.visible_spaces()?.into_iter().map(Some).collect()
+                } else {
+                    vec![args.space.clone()]
+                };
+                let mut reports = Vec::with_capacity(target_spaces.len());
+                for sp in target_spaces {
+                    reports.push(engine.consolidate_space(
+                        sp.as_deref(),
+                        args.dry_run,
+                        args.show_rollups,
+                    )?);
+                }
+                if args.json {
+                    if reports.len() == 1 {
+                        println!("{}", serde_json::to_string_pretty(&reports[0])?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&reports)?);
+                    }
+                } else {
+                    for rep in &reports {
+                        let mode = if rep.dry_run { " [dry-run]" } else { "" };
+                        println!(
+                            "Consolidated space '{}' ({}){mode}: {} facts -> {} episode cards, {} living rollups",
+                            rep.space,
+                            rep.backend,
+                            rep.facts_scanned,
+                            rep.episode_cards,
+                            rep.living_rollups
+                        );
+                        for (k, v) in &rep.rollup_counts {
+                            println!("  - {k}: {v}");
+                        }
+                        if args.show_rollups {
+                            for r in &rep.rollups {
+                                println!("  ### {} ({} items)", r.title, r.item_count);
+                                for line in r.body_md.lines() {
+                                    println!("    {line}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Ok(())

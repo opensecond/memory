@@ -224,6 +224,51 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
          CREATE INDEX IF NOT EXISTS lessons_space_status_idx
              ON lessons (space, status, lesson_id ASC);
 
+         CREATE TABLE IF NOT EXISTS episode_cards (
+             id TEXT NOT NULL,
+             space TEXT NOT NULL,
+             session_id TEXT NOT NULL,
+             seq_start INTEGER NOT NULL,
+             seq_end INTEGER NOT NULL,
+             occurred_at TEXT NOT NULL DEFAULT '',
+             title TEXT NOT NULL,
+             summary_md TEXT NOT NULL,
+             entities_json TEXT NOT NULL DEFAULT '[]',
+             categories_json TEXT NOT NULL DEFAULT '[]',
+             items_json TEXT NOT NULL DEFAULT '[]',
+             denials_json TEXT NOT NULL DEFAULT '[]',
+             source_fact_ids_json TEXT NOT NULL DEFAULT '[]',
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (space, id)
+         );
+
+         CREATE INDEX IF NOT EXISTS episode_cards_space_seq_idx
+             ON episode_cards (space, seq_start ASC);
+
+         CREATE TABLE IF NOT EXISTS living_rollups (
+             space TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             rollup_key TEXT NOT NULL,
+             title TEXT NOT NULL,
+             body_md TEXT NOT NULL,
+             item_count INTEGER NOT NULL DEFAULT 0,
+             source_fact_ids_json TEXT NOT NULL DEFAULT '[]',
+             version INTEGER NOT NULL DEFAULT 1,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (space, kind, rollup_key)
+         );
+
+         CREATE INDEX IF NOT EXISTS living_rollups_space_kind_idx
+             ON living_rollups (space, kind, updated_at DESC);
+
+         CREATE TABLE IF NOT EXISTS consolidation_cursors (
+             space TEXT PRIMARY KEY NOT NULL,
+             consolidated_count INTEGER NOT NULL DEFAULT 0,
+             last_fact_updated_at INTEGER NOT NULL DEFAULT 0,
+             backend TEXT NOT NULL DEFAULT 'heuristic',
+             updated_at INTEGER NOT NULL
+         );
+
          COMMIT;",
     )?;
 
