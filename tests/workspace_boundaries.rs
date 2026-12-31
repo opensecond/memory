@@ -172,7 +172,13 @@ fn stores_are_isolated_from_each_other_and_from_plugins() {
 
 #[test]
 fn enterprise_foundation_crates_respect_zero_db_and_plugin_isolation() {
-    for crate_name in ["memory-security", "memory-auth", "memory-jobs"] {
+    for crate_name in [
+        "memory-security",
+        "memory-auth",
+        "memory-jobs",
+        "memory-models",
+        "memory-telemetry",
+    ] {
         let deps = direct_deps(&workspace_root().join(format!("crates/{crate_name}/Cargo.toml")));
         assert!(
             deps.contains("opensecond-memory-sdk"),
@@ -207,6 +213,8 @@ fn static_security_ratchet_forbids_bare_reqwest_client_new_in_enterprise_crates(
     for dir_name in [
         "crates/memory-auth/src",
         "crates/memory-jobs/src",
+        "crates/memory-models/src",
+        "crates/memory-telemetry/src",
         "stores/blobs/src",
     ] {
         let dir = workspace_root().join(dir_name);

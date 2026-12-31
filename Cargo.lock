@@ -1322,6 +1322,7 @@ dependencies = [
  "opensecond-memory-blobs",
  "opensecond-memory-jobs",
  "opensecond-memory-kernel",
+ "opensecond-memory-models",
  "opensecond-memory-plugin-graph",
  "opensecond-memory-plugin-lexical",
  "opensecond-memory-plugin-model-4b",
@@ -1331,6 +1332,7 @@ dependencies = [
  "opensecond-memory-sdk",
  "opensecond-memory-security",
  "opensecond-memory-sqlite",
+ "opensecond-memory-telemetry",
  "opensecond-mnemonic",
  "reqwest",
  "rusqlite",
@@ -1399,6 +1401,16 @@ dependencies = [
  "opensecond-memory-sdk",
  "opensecond-mnemonic",
  "opensecond-revision",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-models"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "opensecond-model-gateway",
  "serde",
  "serde_json",
 ]
@@ -1497,12 +1509,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensecond-memory-telemetry"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "opensecond-mnemonic"
 version = "0.1.0"
 source = "git+https://github.com/opensecond/cognition?rev=c4cdbdabec313b3df0ecef93b0841d9f1ee302fd#c4cdbdabec313b3df0ecef93b0841d9f1ee302fd"
 dependencies = [
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "opensecond-model-gateway"
+version = "0.1.0"
+source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+dependencies = [
+ "data-encoding",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
