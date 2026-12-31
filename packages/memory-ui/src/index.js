@@ -15,6 +15,7 @@ export {
   MemoryConnectPanel,
   MemoryDigests,
   MemoryEnginePanel,
+  MemoryModelsPanel,
   MemoryHistoryPanel,
   MemoryList,
   MemoryMap,

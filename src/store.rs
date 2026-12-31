@@ -216,6 +216,18 @@ impl MemoryEngine {
         self.http_extractor.as_ref()
     }
 
+    /// Borrows the optional dense HTTP embedding client, if configured.
+    #[must_use]
+    pub const fn embed_client(&self) -> Option<&EmbedClient> {
+        self.embed.as_ref()
+    }
+
+    /// Borrows the optional Stage-2 HTTP cross-encoder reranker, if configured.
+    #[must_use]
+    pub const fn http_reranker(&self) -> Option<&HttpReranker> {
+        self.http_reranker.as_ref()
+    }
+
     /// Returns `true` when dense HTTP embeddings are configured.
     #[must_use]
     pub const fn has_embeddings(&self) -> bool {

@@ -137,6 +137,41 @@ export interface PipelineManifest {
   abstention_gate: PluginDescriptor;
 }
 
+export type ModelHealthStatus = 'ready' | 'loading' | 'unreachable' | 'downloaded' | 'missing';
+
+export interface ModelHealthItem {
+  id: 'embeddings' | 'reranker' | 'memory_model' | 'extractor' | string;
+  label: string;
+  role: string;
+  required: boolean;
+  status: ModelHealthStatus;
+  configured: boolean;
+  downloaded: boolean;
+  configured_model: string | null;
+  recommended_model: string;
+  filename: string;
+  size_label: string;
+  endpoint: string | null;
+  latency_ms: number | null;
+  download_url: string;
+  repo_url: string;
+  install_command: string;
+  run_command: string;
+  cli_flag: string;
+  detail: string;
+}
+
+export interface ModelsHealthReport {
+  checked_at: number;
+  all_ready: boolean;
+  ready_count: number;
+  required_count: number;
+  models_dir: string;
+  install_all_command: string;
+  update_command: string;
+  models: ModelHealthItem[];
+}
+
 export interface MemoryClient {
   readonly transport: MemoryTransport;
   request<T = unknown>(path: string, body?: unknown, opts?: { signal?: AbortSignal }): Promise<T>;
@@ -177,6 +212,7 @@ export interface MemoryClient {
   history(params?: { space?: string; limit?: number }, opts?: { signal?: AbortSignal }): Promise<{ entries: unknown[] }>;
   modules(opts?: { signal?: AbortSignal }): Promise<{ health: HealthInfo; manifest: PipelineManifest }>;
   setModuleMode(payload: { module_id: string; mode: ModuleMode }, opts?: { signal?: AbortSignal }): Promise<{ manifest: PipelineManifest }>;
+  modelsHealth(opts?: { signal?: AbortSignal }): Promise<ModelsHealthReport>;
   rollups(space?: string, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   consolidate(payload: { space?: string; dry_run?: boolean }, opts?: { signal?: AbortSignal }): Promise<{ living_rollups: number }>;
   setup(opts?: { signal?: AbortSignal }): Promise<{ mcp_url: string; clients: Array<{ id: string; label: string; hint: string; snippet: string }> }>;
@@ -206,6 +242,7 @@ export interface MemoryStoreOptions {
 export interface MemoryStoreState {
   phase: 'loading' | 'ready' | 'locked' | 'offline';
   health: HealthInfo | null;
+  modelsHealth: ModelsHealthReport | null;
   auth: boolean;
   readonlyOverride: boolean;
   lockedSpace: string | null;

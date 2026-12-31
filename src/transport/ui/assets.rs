@@ -76,6 +76,7 @@ const ASSETS: &[Asset] = assets![
     JS "js/ui/components/card.js",
     JS "js/ui/components/composer.js",
     JS "js/ui/components/map.js",
+    JS "js/ui/components/models.js",
     JS "js/ui/components/palette.js",
     JS "js/ui/components/pictures.js",
     JS "js/ui/components/prose.js",

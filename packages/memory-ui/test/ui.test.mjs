@@ -21,6 +21,7 @@ test('all public ESM entrypoints export expected widgets, hooks, and custom elem
     'MemoryDigests',
     'MemoryRules',
     'MemoryEnginePanel',
+    'MemoryModelsPanel',
     'MemoryConnectPanel',
     'MemoryHistoryPanel',
     'MemorySpaceSwitcher',
@@ -110,6 +111,7 @@ test('react adapter declares matching exports and zero runtime globals', () => {
     'MemoryReader',
     'MemoryComposer',
     'MemoryEnginePanel',
+    'MemoryModelsPanel',
   ]) {
     assert.ok(reactSrc.includes(symbol), `react.js must export ${symbol}`);
     assert.ok(reactDts.includes(symbol), `react.d.ts must declare ${symbol}`);

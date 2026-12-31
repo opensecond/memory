@@ -235,6 +235,18 @@ impl HttpFactExtractor {
         &self.model
     }
 
+    /// Returns the resolved chat-completions endpoint URL.
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Returns the optional Bearer API key, if configured.
+    #[must_use]
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+
     /// Distills a dated session transcript into structured [`ExtractedSession`] atomic facts and
     /// user traits. Long transcripts are automatically segmented at `max_input_chars` and merged.
     ///

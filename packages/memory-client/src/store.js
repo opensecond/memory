@@ -94,6 +94,7 @@ export function createMemoryStore(client, options = {}) {
   let state = {
     phase: 'loading', // loading | ready | locked | offline
     health: null,
+    modelsHealth: null,
     auth: false,
     readonlyOverride: Boolean(options.readonly),
     lockedSpace,
@@ -320,16 +321,18 @@ export function createMemoryStore(client, options = {}) {
   async function load() {
     try {
       const sp = lockedSpace ?? undefined;
-      const [pulse, overview, facts, map, lessons] = await Promise.all([
+      const [pulse, overview, facts, map, lessons, modelsHealth] = await Promise.all([
         client.pulse(),
         client.overview(sp),
         client.facts({ space: sp, status: 'live', limit: MOST }),
         client.map(sp),
         client.lessons(sp),
+        client.modelsHealth ? client.modelsHealth().catch(() => null) : Promise.resolve(null),
       ]);
       if (disposed) return;
       stamp = pulse.stamp;
       settle(overview, facts.facts ?? [], map, lessons.lessons ?? []);
+      if (modelsHealth) set({ modelsHealth });
     } catch (err) {
       if (!disposed) trouble(err);
     }
@@ -685,6 +688,14 @@ export function createMemoryStore(client, options = {}) {
 
     setMode: (id, mode) =>
       attempt(async () => (await client.setModuleMode({ module_id: id, mode })).manifest),
+
+    refreshModels: () =>
+      attempt(async () => {
+        if (!client.modelsHealth) return null;
+        const report = await client.modelsHealth();
+        set({ modelsHealth: report });
+        return report;
+      }),
 
     copy: async (text, said = 'Copied') => {
       try {

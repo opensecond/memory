@@ -452,3 +452,157 @@ async fn a_dry_run_shows_the_facts_without_saving_them() {
     assert!(found.iter().all(|c| c["value"].is_string()));
     assert_eq!(studio.live().await.len(), 0);
 }
+
+#[tokio::test]
+async fn models_health_reports_missing_when_unconfigured_and_enforces_auth() {
+    let authed = Studio::start(false, Some("top-secret")).await;
+    let denied = authed.fetch("/api/models/health").await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = authed
+        .client
+        .get(format!("{}/api/models/health", authed.base))
+        .header("Authorization", "Bearer top-secret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body: Value = ok.json().await.unwrap();
+    assert_eq!(body["required_count"], 3);
+    assert_eq!(body["ready_count"], 0);
+    assert_eq!(body["all_ready"], false);
+
+    let models = body["models"].as_array().unwrap();
+    let ids: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["embeddings", "reranker", "memory_model"]);
+    for m in models {
+        assert_eq!(m["configured"], false);
+        assert!(
+            matches!(m["status"].as_str(), Some("missing" | "downloaded")),
+            "unexpected status: {m}"
+        );
+        assert!(
+            m["download_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://huggingface.co/"),
+            "missing HF download URL: {m}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn models_health_probes_ready_loading_and_unreachable_endpoints() {
+    use axum::Router;
+    use axum::routing::get;
+    use opensecond_memory::embed::EmbedConfig;
+    use opensecond_memory::pipeline::MemoryModelConfig;
+    use opensecond_memory::pipeline::rerank::RerankConfig;
+
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // 1. Healthy mock server (GET /health -> 200 OK).
+    let ready_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ready_addr = ready_listener.local_addr().unwrap();
+    let ready_app = Router::new().route(
+        "/health",
+        get(|| async { axum::Json(json!({"status": "ok"})) }),
+    );
+    let ready_task = tokio::spawn(async move {
+        let _ = axum::serve(ready_listener, ready_app).await;
+    });
+
+    // 2. Loading mock server (GET /health -> 503 Service Unavailable).
+    let loading_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let loading_addr = loading_listener.local_addr().unwrap();
+    let loading_app = Router::new().route(
+        "/health",
+        get(|| async {
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(json!({"error": {"message": "Loading model"}})),
+            )
+        }),
+    );
+    let loading_task = tokio::spawn(async move {
+        let _ = axum::serve(loading_listener, loading_app).await;
+    });
+
+    // 3. Unreachable port (bind then drop immediately).
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let policy =
+        AccessPolicy::from_extended_flags(&[], &["*".to_owned()], Some("home"), false).unwrap();
+    let embed_cfg = EmbedConfig {
+        url: format!("http://user:secret@{ready_addr}/v1/embeddings?api_key=leak"),
+        model: "embeddinggemma-300M".to_owned(),
+        api_key: Some("never-expose".to_owned()),
+    };
+    let engine = MemoryEngine::open_in_memory(policy, Some(embed_cfg))
+        .unwrap()
+        .with_http_reranker(RerankConfig::new(
+            format!("http://{loading_addr}"),
+            Some("bge-reranker-v2-m3".to_owned()),
+        ))
+        .unwrap()
+        .with_memory_model(MemoryModelConfig::new(
+            format!("http://{dead_addr}"),
+            "opensecond-memory-4b-v1",
+        ))
+        .unwrap();
+
+    let server = McpServer::new(engine);
+    let health = HealthInfo::from_server(&server);
+    assert!(health.embeddings_enabled);
+    assert!(health.reranker_enabled);
+    assert!(health.memory_model_enabled);
+
+    let router = build_router(Arc::new(Mutex::new(server)), None, health);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let body: Value = reqwest::Client::new()
+        .get(format!("{base}/api/models/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(body["required_count"], 3);
+    assert_eq!(body["ready_count"], 1);
+    assert_eq!(body["all_ready"], false);
+
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models[0]["id"], "embeddings");
+    assert_eq!(models[0]["status"], "ready");
+    assert!(models[0]["latency_ms"].is_u64());
+    // Endpoint sanitization: credentials & query params stripped!
+    let sanitized = models[0]["endpoint"].as_str().unwrap();
+    assert!(
+        !sanitized.contains("secret"),
+        "leaked credentials: {sanitized}"
+    );
+    assert!(
+        !sanitized.contains("leak"),
+        "leaked query params: {sanitized}"
+    );
+    assert_eq!(sanitized, format!("http://{ready_addr}/v1/embeddings"));
+
+    assert_eq!(models[1]["id"], "reranker");
+    assert_eq!(models[1]["status"], "loading");
+
+    assert_eq!(models[2]["id"], "memory_model");
+    assert_eq!(models[2]["status"], "unreachable");
+
+    server_task.abort();
+    ready_task.abort();
+    loading_task.abort();
+}

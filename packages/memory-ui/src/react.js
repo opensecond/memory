@@ -250,6 +250,7 @@ export const MemoryAttention = makeReactWidget(W.MemoryAttention, 'MemoryAttenti
 export const MemoryDigests = makeReactWidget(W.MemoryDigests, 'MemoryDigests');
 export const MemoryRules = makeReactWidget(W.MemoryRules, 'MemoryRules');
 export const MemoryEnginePanel = makeReactWidget(W.MemoryEnginePanel, 'MemoryEnginePanel');
+export const MemoryModelsPanel = makeReactWidget(W.MemoryModelsPanel, 'MemoryModelsPanel');
 export const MemoryConnectPanel = makeReactWidget(W.MemoryConnectPanel, 'MemoryConnectPanel');
 export const MemoryHistoryPanel = makeReactWidget(W.MemoryHistoryPanel, 'MemoryHistoryPanel');
 export const MemorySpaceSwitcher = makeReactWidget(W.MemorySpaceSwitcher, 'MemorySpaceSwitcher');

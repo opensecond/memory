@@ -17,6 +17,15 @@
 .find:hover { color: var(--ink); background: var(--wash); }
 .find .keys { margin-left: 10px; }
 .remember { padding: 0 15px 0 11px; margin-right: 4px; }
+.models-pill {
+  display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 99px;
+  font-size: 13px; font-weight: 500; color: var(--soft); text-decoration: none; white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--line-2); transition: color .14s, background .14s;
+}
+.models-pill:hover, .models-pill[aria-current="page"] { color: var(--ink); background: var(--wash); }
+.models-pill[data-tone="bad"] { color: var(--bad); }
+.models-pill[data-tone="warn"] { color: var(--amber); }
+@media (max-width: 960px) { .models-pill { display: none; } }
 
 .switcher {
   display: inline-flex; align-items: center; gap: 8px; max-width: 240px; min-height: 34px; padding: 0 8px 0 11px; border-radius: 10px;

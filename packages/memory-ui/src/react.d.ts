@@ -34,6 +34,7 @@ export const MemoryAttention: FC<Omit<ReactMemoryProviderProps, 'children'>>;
 export const MemoryDigests: FC<Omit<ReactMemoryProviderProps, 'children'>>;
 export const MemoryRules: FC<Omit<ReactMemoryProviderProps, 'children'>>;
 export const MemoryEnginePanel: FC<Omit<ReactMemoryProviderProps, 'children'>>;
+export const MemoryModelsPanel: FC<Omit<ReactMemoryProviderProps, 'children'> & { compact?: boolean; title?: string }>;
 export const MemoryConnectPanel: FC<Omit<ReactMemoryProviderProps, 'children'> & { plain?: boolean }>;
 export const MemoryHistoryPanel: FC<Omit<ReactMemoryProviderProps, 'children'>>;
 export const MemorySpaceSwitcher: FC<Omit<ReactMemoryProviderProps, 'children'>>;

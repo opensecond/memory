@@ -189,6 +189,7 @@ export function createMemoryClient(transportOrOptions = {}) {
     },
     modules: (opts) => req('modules', undefined, opts),
     setModuleMode: (payload, opts) => req('modules/mode', payload, opts),
+    modelsHealth: (opts) => req('models/health', undefined, opts),
     rollups: (space, opts) =>
       req(space ? `rollups?space=${encodeURIComponent(space)}` : 'rollups', undefined, opts),
     consolidate: (payload, opts) => req('consolidate', payload, opts),
