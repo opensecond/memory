@@ -1375,6 +1375,7 @@ dependencies = [
  "hmac 0.12.1",
  "opensecond-memory-auth",
  "opensecond-memory-blobs",
+ "opensecond-memory-graph-neo4j",
  "opensecond-memory-jobs",
  "opensecond-memory-kernel",
  "opensecond-memory-mcp",
@@ -1383,8 +1384,10 @@ dependencies = [
  "opensecond-memory-plugin-connector-bridge",
  "opensecond-memory-plugin-data-tables",
  "opensecond-memory-plugin-doc-ingest",
+ "opensecond-memory-plugin-eval-runner",
  "opensecond-memory-plugin-faq-qa",
  "opensecond-memory-plugin-graph",
+ "opensecond-memory-plugin-im-bridge",
  "opensecond-memory-plugin-lexical",
  "opensecond-memory-plugin-model-4b",
  "opensecond-memory-plugin-multimodal",
@@ -1400,6 +1403,8 @@ dependencies = [
  "opensecond-memory-security",
  "opensecond-memory-sqlite",
  "opensecond-memory-telemetry",
+ "opensecond-memory-vector-opensearch",
+ "opensecond-memory-vector-qdrant",
  "opensecond-mnemonic",
  "reqwest",
  "rusqlite",
@@ -1445,6 +1450,15 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "tempfile",
+]
+
+[[package]]
+name = "opensecond-memory-graph-neo4j"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1536,6 +1550,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensecond-memory-plugin-eval-runner"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "opensecond-memory-plugin-faq-qa"
 version = "0.2.0"
 dependencies = [
@@ -1549,6 +1572,15 @@ name = "opensecond-memory-plugin-graph"
 version = "0.2.0"
 dependencies = [
  "opensecond-memory-sdk",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-im-bridge"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1693,6 +1725,24 @@ dependencies = [
 
 [[package]]
 name = "opensecond-memory-telemetry"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-vector-opensearch"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-vector-qdrant"
 version = "0.2.0"
 dependencies = [
  "opensecond-memory-sdk",

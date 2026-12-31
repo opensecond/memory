@@ -271,3 +271,4 @@ export const MemoryWikiBrowser = makeReactWidget(EW.MemoryWikiBrowser, 'MemoryWi
 export const MemoryConnectorList = makeReactWidget(EW.MemoryConnectorList, 'MemoryConnectorList');
 export const MemorySyncLogsDrawer = makeReactWidget(EW.MemorySyncLogsDrawer, 'MemorySyncLogsDrawer');
 export const MemoryEmbedConfigurator = makeReactWidget(EW.MemoryEmbedConfigurator, 'MemoryEmbedConfigurator');
+export const MemoryEvalPanel = makeReactWidget(EW.MemoryEvalPanel, 'MemoryEvalPanel');

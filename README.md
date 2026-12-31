@@ -695,6 +695,10 @@ The installer reads `OPENSECOND_MEMORY_VERSION`, `OPENSECOND_MEMORY_INSTALL_DIR`
 - **The server is closed by default.** It listens on `127.0.0.1` only, checks `Host` and `Origin` on every request, and asks for a token once you set one.
 - **Forgetting is thorough, and on the record.** A forgotten memory leaves the index, vectors, links, and cards at once. Its text stays in the history of your own database file, so that you can see what went and why.
 
+## Enterprise
+
+Need multi-tenant workspaces, Zanzibar ReBAC, OIDC SSO, FinOps model governance, multi-format document ingestion, curated FAQ/Q&A, Living Wiki, safe typed DataTables, enterprise SaaS connectors, grounded SSE / OpenAI `/v1/chat/completions`, multi-endpoint `/mcp/:endpoint_id`, embeddable launcher widgets, Prometheus `/metrics`, OpenAPI 3.1 SDKs (TypeScript, Python, Go), Docker Compose profiles, or Kubernetes Helm charts? See **[docs/ENTERPRISE.md](docs/ENTERPRISE.md)** and `docs/openapi.json` (`opensecond-memory schema` / `opensecond-memory doctor`).
+
 ## Development
 
 ```bash

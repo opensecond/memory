@@ -12,6 +12,9 @@ members = [
     "stores/sqlite",
     "stores/postgres",
     "stores/blobs",
+    "stores/vector-qdrant",
+    "stores/vector-opensearch",
+    "stores/graph-neo4j",
     "plugins/lexical",
     "plugins/vector",
     "plugins/graph",
@@ -28,6 +31,8 @@ members = [
     "plugins/web-search",
     "plugins/rag-chat",
     "plugins/agentic-rag",
+    "plugins/eval-runner",
+    "plugins/im-bridge",
 ]
 resolver = "3"
 
@@ -63,6 +68,9 @@ opensecond-memory-mcp = { path = "crates/memory-mcp" }
 opensecond-memory-sqlite = { path = "stores/sqlite" }
 opensecond-memory-postgres = { path = "stores/postgres" }
 opensecond-memory-blobs = { path = "stores/blobs" }
+opensecond-memory-vector-qdrant = { path = "stores/vector-qdrant" }
+opensecond-memory-vector-opensearch = { path = "stores/vector-opensearch" }
+opensecond-memory-graph-neo4j = { path = "stores/graph-neo4j" }
 opensecond-memory-plugin-lexical = { path = "plugins/lexical" }
 opensecond-memory-plugin-vector = { path = "plugins/vector" }
 opensecond-memory-plugin-graph = { path = "plugins/graph" }
@@ -79,6 +87,8 @@ opensecond-memory-plugin-personalization = { path = "plugins/personalization" }
 opensecond-memory-plugin-web-search = { path = "plugins/web-search" }
 opensecond-memory-plugin-rag-chat = { path = "plugins/rag-chat" }
 opensecond-memory-plugin-agentic-rag = { path = "plugins/agentic-rag" }
+opensecond-memory-plugin-eval-runner = { path = "plugins/eval-runner" }
+opensecond-memory-plugin-im-bridge = { path = "plugins/im-bridge" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
@@ -143,6 +153,9 @@ opensecond-memory-mcp = { workspace = true }
 opensecond-memory-sqlite = { workspace = true, optional = true }
 opensecond-memory-postgres = { workspace = true, optional = true }
 opensecond-memory-blobs = { workspace = true }
+opensecond-memory-vector-qdrant = { workspace = true }
+opensecond-memory-vector-opensearch = { workspace = true }
+opensecond-memory-graph-neo4j = { workspace = true }
 opensecond-memory-plugin-lexical = { workspace = true }
 opensecond-memory-plugin-vector = { workspace = true }
 opensecond-memory-plugin-graph = { workspace = true }
@@ -159,6 +172,8 @@ opensecond-memory-plugin-personalization = { workspace = true }
 opensecond-memory-plugin-web-search = { workspace = true }
 opensecond-memory-plugin-rag-chat = { workspace = true }
 opensecond-memory-plugin-agentic-rag = { workspace = true }
+opensecond-memory-plugin-eval-runner = { workspace = true }
+opensecond-memory-plugin-im-bridge = { workspace = true }
 opensecond-mnemonic = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }

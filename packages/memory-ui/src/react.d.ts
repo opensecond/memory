@@ -64,3 +64,4 @@ export const MemoryWikiBrowser: React.FC<Record<string, unknown>>;
 export const MemoryConnectorList: React.FC<Record<string, unknown>>;
 export const MemorySyncLogsDrawer: React.FC<Record<string, unknown>>;
 export const MemoryEmbedConfigurator: React.FC<Record<string, unknown>>;
+export const MemoryEvalPanel: React.FC<Record<string, unknown>>;

@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opensecond-memory"
+version = "0.2.0"
+description = "Zero-dependency Python 3.10+ SDK for OpenSecond Memory Enterprise API"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }

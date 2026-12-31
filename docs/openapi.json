@@ -1,0 +1,47 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OpenSecond Memory Enterprise API",
+    "version": "0.2.0",
+    "description": "Cognitive microkernel memory & enterprise knowledge API supporting Spaces, AGM belief revision, FSRS-5, document ingestion, FAQ/Q&A, Living Wiki, typed DataTables, grounded RAG chat, OpenAI /v1/chat/completions, multi-endpoint MCP, embeddable channels, evaluations, and Prometheus telemetry."
+  },
+  "paths": {
+    "/health": { "get": { "summary": "Server health & capabilities summary", "responses": { "200": { "description": "OK" } } } },
+    "/metrics": { "get": { "summary": "Prometheus text/plain 0.0.4 metrics exposition", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/capabilities": { "get": { "summary": "Runtime Lite vs Enterprise feature probe", "responses": { "200": { "description": "OK" } } } },
+    "/mcp": { "post": { "summary": "Streamable HTTP MCP endpoint", "responses": { "200": { "description": "JSON-RPC reply" } } } },
+    "/mcp/{endpoint_id}": { "post": { "summary": "Named scoped enterprise MCP endpoint", "responses": { "200": { "description": "JSON-RPC reply" } } } },
+    "/api/v1/mcp/endpoints": {
+      "get": { "summary": "List scoped MCP endpoints for a workspace", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Register a scoped MCP endpoint", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/documents/parse-preview": { "post": { "summary": "Live ArchiveGuard + parser + AdaptiveChunker preview", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/faq": {
+      "get": { "summary": "List curated FAQ entries in a Space", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Upsert a curated FAQ entry", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/faq/search": { "post": { "summary": "Exact-match & negative-question-filtered FAQ search", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/faq/import": { "post": { "summary": "Batch CSV FAQ import with dry-run & error CSV", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/wiki/pages": {
+      "get": { "summary": "List Living Wiki pages & backlinks", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Upsert a Living Wiki page", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/wiki/lint": { "get": { "summary": "Run AGM conflict, broken-link, orphan, and staleness wiki lint", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/wiki/pages/{id}/revert": { "post": { "summary": "Roll back a Living Wiki page to a prior revision", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/tables/profile": { "post": { "summary": "Profile a CSV/TSV table into schema & statistics", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/tables/query": { "post": { "summary": "Execute a safe typed JSON TableQuery DSL (zero raw SQL)", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/connectors/catalog": { "get": { "summary": "List supported enterprise SaaS & file connectors", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/privacy/pending": {
+      "get": { "summary": "List PII-redacted pending memories awaiting confirmation", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Enqueue a PII-redacted memory for human confirmation", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/privacy/pending/{id}/decide": { "post": { "summary": "Confirm or reject a pending memory", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/chat/stream": { "post": { "summary": "Grounded RAG chat SSE stream with verified citations", "responses": { "200": { "description": "text/event-stream" } } } },
+    "/v1/chat/completions": { "post": { "summary": "OpenAI-compatible grounded chat completion (model: space:<name>)", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/embed/{channel}/exchange": { "post": { "summary": "Mint short-lived HMAC ems_ embed session token", "responses": { "200": { "description": "OK" } } } },
+    "/api/v1/evaluations": {
+      "get": { "summary": "List persisted customer Space evaluation scorecards", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Run and persist a Space retrieval & security compliance evaluation", "responses": { "200": { "description": "OK" } } }
+    }
+  }
+}

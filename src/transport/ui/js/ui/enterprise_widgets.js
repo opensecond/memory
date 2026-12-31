@@ -686,3 +686,37 @@ export function MemoryEmbedConfigurator({ baseUrl = 'https://memory.example.com'
     ><code>${snippet}</code></pre>
   </div>`;
 }
+
+/** Visual Evaluation & Security/Unlearning Compliance Scorecard Panel. */
+export function MemoryEvalPanel({ baseUrl = '', token = '', space = '', runs: initialRuns = null }) {
+  const [runs, setRuns] = useState(initialRuns || []);
+  useEffect(() => {
+    if (initialRuns || !baseUrl) return;
+    const qs = space ? `?space=${encodeURIComponent(space)}` : '';
+    apiFetch(baseUrl, token, `/api/v1/evaluations${qs}`)
+      .then((d) => setRuns(d.runs || []))
+      .catch(() => {});
+  }, [baseUrl, token, space, initialRuns]);
+
+  return html`<div class="osm-root" style=${{ ...boxStyle, display: 'grid', gap: '10px' }}>
+    <div style=${{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <strong>Evaluation &amp; Compliance Scorecards (${runs.length})</strong>
+      <span style=${badgeStyle}>Recall@K · MRR · NDCG · Security</span>
+    </div>
+    ${runs.length === 0
+      ? html`<div style=${subtleStyle}>No evaluation runs recorded yet. POST /api/v1/evaluations to score a Space.</div>`
+      : html`<div style=${{ display: 'grid', gap: '8px' }}>
+          ${runs.map(
+            (r) => html`<div key=${r.id} style=${{ padding: '10px', borderRadius: '8px', border: '1px solid var(--osm-border, rgba(128,128,128,0.2))' }}>
+              <div style=${{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
+                <strong style=${{ fontSize: '13px' }}>${r.suite_name} (${r.space})</strong>
+                <span style=${badgeStyle}>${r.security_passed ? 'Security PASS' : 'Security FAIL'}</span>
+              </div>
+              <div style=${subtleStyle}>
+                Recall@${r.top_k}: ${(Number(r.recall_at_k) * 100).toFixed(1)}% · MRR: ${(Number(r.mrr) * 100).toFixed(1)}% · NDCG: ${(Number(r.ndcg_at_k) * 100).toFixed(1)}% · Security: ${(Number(r.security_score) * 100).toFixed(1)}%
+              </div>
+            </div>`,
+          )}
+        </div>`}
+  </div>`;
+}

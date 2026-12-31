@@ -141,6 +141,7 @@ export function registerMemoryElements() {
   defineMemoryElement('opensecond-memory-faq', EW.MemoryFaqManager);
   defineMemoryElement('opensecond-memory-wiki', EW.MemoryWikiBrowser);
   defineMemoryElement('opensecond-memory-connectors', EW.MemoryConnectorList);
+  defineMemoryElement('opensecond-memory-eval', EW.MemoryEvalPanel);
 }
 
 // Auto-register when imported in a browser context.
