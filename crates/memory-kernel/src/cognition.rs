@@ -228,8 +228,11 @@ impl SpaceCognition {
         let g_scope = GroundScopeId::new(self.space.clone());
         let norm_subject = normalize_key(subject);
         let attr_input = raw_attribute.trim();
+        let trimmed_value = value.trim();
+        let hashed_attr;
         let effective_attr = if attr_input.is_empty() {
-            "fact_value"
+            hashed_attr = content_hashed_note_slot(trimmed_value);
+            hashed_attr.as_str()
         } else {
             attr_input
         };
@@ -248,7 +251,7 @@ impl SpaceCognition {
         // O(1) cached EDC predicate canonicalization through `opensecond-ground`
         // (preserving built-in engineering aliases such as "runs on" -> "cloud_provider").
         // Synthetic structured slot keys (`section_*` from Markdown imports and `note_*` from
-        // subjectless free-form notes) must never be fuzzily merged into unrelated slots.
+        // attribute-less notes) must never be fuzzily merged into unrelated slots.
         let canonical_attr =
             if effective_attr.starts_with("section_") || effective_attr.starts_with("note_") {
                 normalize_key(effective_attr)
@@ -712,6 +715,15 @@ impl SpaceCognition {
     }
 }
 
+fn content_hashed_note_slot(value: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in value.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("note_{h:016x}")
+}
+
 fn normalize_key(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_sep = false;
@@ -1018,5 +1030,76 @@ mod tests {
             );
             assert_eq!(r2.outcome, "superseded");
         }
+    }
+
+    #[test]
+    fn empty_attribute_hashes_distinct_values_and_preserves_legacy_fact_value() {
+        let now = 1_750_000_000_i64;
+        let mut cog = SpaceCognition::empty("personal");
+
+        let legacy = cog
+            .record_fact(
+                "f-legacy",
+                "billing",
+                "fact_value",
+                "legacy note",
+                AuthorityTier::Owner,
+                "test",
+                None,
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let first = cog
+            .record_fact(
+                "f-1",
+                "billing",
+                "",
+                "The billing service runs on Postgres 17",
+                AuthorityTier::Owner,
+                "test",
+                None,
+                None,
+                None,
+                now + 5,
+            )
+            .unwrap();
+        let second = cog
+            .record_fact(
+                "f-2",
+                "billing",
+                "",
+                "Billing invoices go out on the first of the month",
+                AuthorityTier::Owner,
+                "test",
+                None,
+                None,
+                None,
+                now + 10,
+            )
+            .unwrap();
+        let repeat = cog
+            .record_fact(
+                "f-3",
+                "billing",
+                "",
+                "The billing service runs on Postgres 17",
+                AuthorityTier::Owner,
+                "test",
+                None,
+                None,
+                None,
+                now + 15,
+            )
+            .unwrap();
+
+        assert_ne!(first.slot_key, legacy.slot_key);
+        assert_ne!(first.slot_key, second.slot_key);
+        assert_eq!(first.slot_key, repeat.slot_key);
+        assert_eq!(first.outcome, "expanded");
+        assert_eq!(second.outcome, "expanded");
+        assert_eq!(repeat.outcome, "reinforced");
+        assert_eq!(repeat.reinforced_fact_id.as_deref(), Some("f-1"));
     }
 }

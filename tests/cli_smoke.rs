@@ -316,3 +316,139 @@ fn memory_model_url_without_embed_url_does_not_panic_on_rustls() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn subject_without_attribute_keeps_distinct_facts_over_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("cli-missing-attr.db");
+    let db_str = db.to_str().unwrap();
+
+    // Seed a legacy `fact_value` record first.
+    let legacy = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "remember",
+            "Legacy billing record",
+            "--subject",
+            "billing",
+            "--attribute",
+            "fact_value",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(legacy.status.success());
+
+    // 1. Postgres fact (owner, no attribute)
+    let r1 = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "remember",
+            "The billing service runs on Postgres 17",
+            "--subject",
+            "billing",
+            "--authority",
+            "owner",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(r1.status.success());
+    let j1: Value = serde_json::from_slice(&r1.stdout).unwrap();
+    assert_eq!(j1["outcome"], "expanded");
+    assert!(j1["hint"].as_str().is_some_and(|h| h.contains("attribute")));
+
+    // 2. Invoices fact (owner, same subject, no attribute) must NOT supersede fact 1.
+    let r2 = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "remember",
+            "Billing invoices go out on the first of the month",
+            "--subject",
+            "billing",
+            "--authority",
+            "owner",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(r2.status.success());
+    let j2: Value = serde_json::from_slice(&r2.stdout).unwrap();
+    assert_eq!(j2["outcome"], "expanded");
+
+    // 3. Rust fact (assistant, same subject, no attribute) must NOT be rejected.
+    let r3 = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "remember",
+            "The billing repo uses Rust 2024",
+            "--subject",
+            "billing",
+            "--authority",
+            "assistant",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(r3.status.success());
+    let j3: Value = serde_json::from_slice(&r3.stdout).unwrap();
+    assert_eq!(j3["outcome"], "expanded");
+
+    // Duplicate sentence reinforces instead of duplicating.
+    let dup = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "remember",
+            "The billing service runs on Postgres 17",
+            "--subject",
+            "billing",
+            "--authority",
+            "owner",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(dup.status.success());
+    let jdup: Value = serde_json::from_slice(&dup.stdout).unwrap();
+    assert_eq!(jdup["outcome"], "reinforced");
+    assert_eq!(jdup["fact"]["id"], j1["fact"]["id"]);
+
+    // 4. Recall for "which database does billing run on" includes the Postgres fact (which would
+    // have been superseded and missing before this fix), and stats counts all 4 active facts.
+    let recall = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "recall",
+            "which database does billing run on",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(recall.status.success());
+    let jrecall: Value = serde_json::from_slice(&recall.stdout).unwrap();
+    let hit_values: Vec<&str> = jrecall["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["fact"]["value"].as_str())
+        .collect();
+    assert!(
+        hit_values.contains(&"The billing service runs on Postgres 17"),
+        "expected Postgres fact in recall hits, got: {hit_values:?}"
+    );
+
+    let stats = Command::new(BIN)
+        .args(["--db", db_str, "stats", "--json"])
+        .output()
+        .unwrap();
+    assert!(stats.status.success());
+    let jstats: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(jstats["active_facts"], 4);
+}
