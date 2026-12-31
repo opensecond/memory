@@ -178,6 +178,7 @@ fn enterprise_foundation_crates_respect_zero_db_and_plugin_isolation() {
         "memory-jobs",
         "memory-models",
         "memory-telemetry",
+        "memory-mcp",
     ] {
         let deps = direct_deps(&workspace_root().join(format!("crates/{crate_name}/Cargo.toml")));
         assert!(
@@ -215,6 +216,7 @@ fn static_security_ratchet_forbids_bare_reqwest_client_new_in_enterprise_crates(
         "crates/memory-jobs/src",
         "crates/memory-models/src",
         "crates/memory-telemetry/src",
+        "crates/memory-mcp/src",
         "stores/blobs/src",
     ] {
         let dir = workspace_root().join(dir_name);

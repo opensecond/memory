@@ -48,3 +48,19 @@ export function useMemoryRecall(
   query: string,
   options?: { space?: string; limit?: number; debounceMs?: number },
 ): { hits: RecallHit[]; loading: boolean; elapsedMs: number | null; error: Error | null };
+
+export const MemoryChat: React.FC<Record<string, unknown>>;
+export const MemoryCitationBadge: React.FC<Record<string, unknown>>;
+export const MemoryReferencesDrawer: React.FC<Record<string, unknown>>;
+export const MemoryPdfViewer: React.FC<Record<string, unknown>>;
+export const MemoryRecallStep: React.FC<Record<string, unknown>>;
+export const MemoryDocuments: React.FC<Record<string, unknown>>;
+export const MemoryIngestQueue: React.FC<Record<string, unknown>>;
+export const MemoryChunkInspector: React.FC<Record<string, unknown>>;
+export const MemoryChunkDebugger: React.FC<Record<string, unknown>>;
+export const MemoryImageGallery: React.FC<Record<string, unknown>>;
+export const MemoryFaqManager: React.FC<Record<string, unknown>>;
+export const MemoryWikiBrowser: React.FC<Record<string, unknown>>;
+export const MemoryConnectorList: React.FC<Record<string, unknown>>;
+export const MemorySyncLogsDrawer: React.FC<Record<string, unknown>>;
+export const MemoryEmbedConfigurator: React.FC<Record<string, unknown>>;

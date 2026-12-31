@@ -1,0 +1,18 @@
+[package]
+name = "opensecond-memory-plugin-connector-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Enterprise SaaS & file connector bridge for opensecond-memory built on zero-DB opensecond-connector-core with streaming checkpoints, failure isolation, conflict strategies, subtree sweep, and upstream-delete tombstone cascades."
+
+[dependencies]
+opensecond-connector-core = { workspace = true }
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -25,5 +25,22 @@ export {
   MemorySpaceSwitcher,
   MemoryStudio,
 } from './widgets.js';
+export {
+  MemoryChat,
+  MemoryCitationBadge,
+  MemoryReferencesDrawer,
+  MemoryPdfViewer,
+  MemoryRecallStep,
+  MemoryDocuments,
+  MemoryIngestQueue,
+  MemoryChunkInspector,
+  MemoryChunkDebugger,
+  MemoryImageGallery,
+  MemoryFaqManager,
+  MemoryWikiBrowser,
+  MemoryConnectorList,
+  MemorySyncLogsDrawer,
+  MemoryEmbedConfigurator,
+} from './enterprise_widgets.js';
 export { useRecall } from './components/answers.js';
 export { h, html, render } from './vendor/preact-htm.js';

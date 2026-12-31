@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-agentic-rag"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional bounded ReAct agentic RAG loop with 4-tier HITL risk policy, tool catalog, and budget compaction for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

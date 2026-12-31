@@ -17,6 +17,10 @@
       "types": "./src/elements.d.ts",
       "import": "./src/elements.js"
     },
+    "./launcher": {
+      "types": "./src/launcher.d.ts",
+      "import": "./src/launcher.js"
+    },
     "./styles.css": "./src/styles/styles.css",
     "./fonts.css": "./src/styles/fonts.css"
   },

@@ -2,10 +2,15 @@ import React, { useMemo, useState } from 'react';
 import { createMemoryClient } from '@opensecond/memory-client';
 import {
   MemoryAsk,
+  MemoryChunkInspector,
   MemoryComposer,
+  MemoryConnectorList,
+  MemoryDocuments,
+  MemoryEmbedConfigurator,
   MemoryEnginePanel,
   MemoryList,
   MemoryMap,
+  MemoryPdfViewer,
   MemoryProvider,
   MemoryReader,
   MemoryStudio,
@@ -120,6 +125,33 @@ function ComposableDashboard() {
   );
 }
 
+function EnterpriseShowcase() {
+  const sampleDocs = [
+    { id: 'doc-1', title: 'Security Architecture RFC.pdf', folder_path: 'engineering/security', current_attempt: 2, parse_status: 'completed' },
+    { id: 'doc-2', title: 'Enterprise SLA & Pricing.docx', folder_path: 'sales', current_attempt: 1, parse_status: 'completed' },
+  ];
+  const sampleConnectors = [
+    { provider: 'confluence', display_name: 'Confluence', auth_flow: 'api_token', supports_incremental: true },
+    { provider: 'notion', display_name: 'Notion', auth_flow: 'oauth2_pkce', supports_incremental: true },
+    { provider: 'google_drive', display_name: 'Google Drive', auth_flow: 'oauth2_pkce', supports_incremental: true },
+    { provider: 'slack', display_name: 'Slack', auth_flow: 'oauth2_pkce', supports_incremental: true },
+  ];
+  const sampleChunks = [
+    { id: 'doc-1:a2:c1', context_header: '# Security > ## ReBAC', chunk_type: 'text', content_revision: 1, content: 'All multi-tenant workspace and Space reads are checked through Zanzibar ReBAC tuples.' },
+  ];
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <MemoryDocuments documents={sampleDocs} />
+      <MemoryConnectorList connectors={sampleConnectors} />
+      <MemoryChunkInspector chunks={sampleChunks} />
+      <div className="space-y-6">
+        <MemoryPdfViewer title="Security Architecture RFC.pdf" page={4} bbox={[0.1, 0.2, 0.9, 0.35]} excerpt="Zanzibar ReBAC enforces Org -> Workspace -> Space isolation with Zookie snapshots." />
+        <MemoryEmbedConfigurator baseUrl="http://127.0.0.1:8742" channel="docs-portal" space="proj:acme" />
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [tab, setTab] = useState('widgets');
   const [theme, setTheme] = useState('light');
@@ -174,6 +206,17 @@ export default function App() {
             >
               Full Drop-In Studio
             </button>
+            <button
+              type="button"
+              onClick={() => setTab('enterprise')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                tab === 'enterprise'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+              }`}
+            >
+              Enterprise Widgets
+            </button>
           </nav>
 
           <div className="flex items-center gap-2">
@@ -214,6 +257,8 @@ export default function App() {
         >
           {tab === 'widgets' ? (
             <ComposableDashboard />
+          ) : tab === 'enterprise' ? (
+            <EnterpriseShowcase />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 shadow-sm dark:border-slate-800">
               <MemoryStudio

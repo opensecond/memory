@@ -101,6 +101,21 @@ export function MemoryConnectPanel(props: Omit<MemoryProviderProps, 'children'> 
 export function MemoryHistoryPanel(props: Omit<MemoryProviderProps, 'children'>): unknown;
 export function MemorySpaceSwitcher(props: Omit<MemoryProviderProps, 'children'>): unknown;
 export function MemoryCommandPalette(props: Omit<MemoryProviderProps, 'children'>): unknown;
+export function MemoryChat(props: Record<string, unknown>): unknown;
+export function MemoryCitationBadge(props: Record<string, unknown>): unknown;
+export function MemoryReferencesDrawer(props: Record<string, unknown>): unknown;
+export function MemoryPdfViewer(props: Record<string, unknown>): unknown;
+export function MemoryRecallStep(props: Record<string, unknown>): unknown;
+export function MemoryDocuments(props: Record<string, unknown>): unknown;
+export function MemoryIngestQueue(props: Record<string, unknown>): unknown;
+export function MemoryChunkInspector(props: Record<string, unknown>): unknown;
+export function MemoryChunkDebugger(props: Record<string, unknown>): unknown;
+export function MemoryImageGallery(props: Record<string, unknown>): unknown;
+export function MemoryFaqManager(props: Record<string, unknown>): unknown;
+export function MemoryWikiBrowser(props: Record<string, unknown>): unknown;
+export function MemoryConnectorList(props: Record<string, unknown>): unknown;
+export function MemorySyncLogsDrawer(props: Record<string, unknown>): unknown;
+export function MemoryEmbedConfigurator(props: Record<string, unknown>): unknown;
 
 export function useMemoryStore(): MemoryStore;
 export function useMemoryClient(): MemoryClient;
