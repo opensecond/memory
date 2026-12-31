@@ -1335,6 +1335,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensecond-connector-core"
+version = "0.1.0"
+source = "git+https://github.com/opensecond/connectors?rev=7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08#7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "opensecond-durable"
 version = "0.1.0"
 source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
@@ -1361,11 +1371,16 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "clap",
+ "hex",
+ "hmac 0.12.1",
  "opensecond-memory-auth",
  "opensecond-memory-blobs",
  "opensecond-memory-jobs",
  "opensecond-memory-kernel",
+ "opensecond-memory-mcp",
  "opensecond-memory-models",
+ "opensecond-memory-plugin-agentic-rag",
+ "opensecond-memory-plugin-connector-bridge",
  "opensecond-memory-plugin-data-tables",
  "opensecond-memory-plugin-doc-ingest",
  "opensecond-memory-plugin-faq-qa",
@@ -1373,8 +1388,12 @@ dependencies = [
  "opensecond-memory-plugin-lexical",
  "opensecond-memory-plugin-model-4b",
  "opensecond-memory-plugin-multimodal",
+ "opensecond-memory-plugin-personalization",
+ "opensecond-memory-plugin-privacy-redact",
+ "opensecond-memory-plugin-rag-chat",
  "opensecond-memory-plugin-rerank",
  "opensecond-memory-plugin-vector",
+ "opensecond-memory-plugin-web-search",
  "opensecond-memory-plugin-wiki",
  "opensecond-memory-postgres",
  "opensecond-memory-sdk",
@@ -1387,6 +1406,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "subtle",
  "tempfile",
@@ -1454,11 +1474,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensecond-memory-mcp"
+version = "0.2.0"
+dependencies = [
+ "hex",
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+]
+
+[[package]]
 name = "opensecond-memory-models"
 version = "0.2.0"
 dependencies = [
  "opensecond-memory-sdk",
  "opensecond-model-gateway",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-agentic-rag"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-connector-bridge"
+version = "0.2.0"
+dependencies = [
+ "opensecond-connector-core",
+ "opensecond-memory-sdk",
  "serde",
  "serde_json",
 ]
@@ -1530,6 +1581,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "opensecond-memory-plugin-personalization"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-privacy-redact"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-rag-chat"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "opensecond-memory-plugin-rerank"
 version = "0.2.0"
 dependencies = [
@@ -1547,6 +1625,15 @@ dependencies = [
  "opensecond-memory-sdk",
  "reqwest",
  "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-web-search"
+version = "0.2.0"
+dependencies = [
+ "opensecond-memory-sdk",
  "serde",
  "serde_json",
 ]

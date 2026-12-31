@@ -16,6 +16,7 @@ import React, {
 import { createMemoryClient, createMemoryStore, shallowEqual } from '@opensecond/memory-client';
 import { MemoryContext } from './context.js';
 import * as W from './widgets.js';
+import * as EW from './enterprise_widgets.js';
 import { h as preactH, render as preactRender } from './vendor/preact-htm.js';
 
 const ReactMemoryContext = createContext(null);
@@ -255,3 +256,18 @@ export const MemoryConnectPanel = makeReactWidget(W.MemoryConnectPanel, 'MemoryC
 export const MemoryHistoryPanel = makeReactWidget(W.MemoryHistoryPanel, 'MemoryHistoryPanel');
 export const MemorySpaceSwitcher = makeReactWidget(W.MemorySpaceSwitcher, 'MemorySpaceSwitcher');
 export const MemoryCommandPalette = makeReactWidget(W.MemoryCommandPalette, 'MemoryCommandPalette');
+export const MemoryChat = makeReactWidget(EW.MemoryChat, 'MemoryChat');
+export const MemoryCitationBadge = makeReactWidget(EW.MemoryCitationBadge, 'MemoryCitationBadge');
+export const MemoryReferencesDrawer = makeReactWidget(EW.MemoryReferencesDrawer, 'MemoryReferencesDrawer');
+export const MemoryPdfViewer = makeReactWidget(EW.MemoryPdfViewer, 'MemoryPdfViewer');
+export const MemoryRecallStep = makeReactWidget(EW.MemoryRecallStep, 'MemoryRecallStep');
+export const MemoryDocuments = makeReactWidget(EW.MemoryDocuments, 'MemoryDocuments');
+export const MemoryIngestQueue = makeReactWidget(EW.MemoryIngestQueue, 'MemoryIngestQueue');
+export const MemoryChunkInspector = makeReactWidget(EW.MemoryChunkInspector, 'MemoryChunkInspector');
+export const MemoryChunkDebugger = makeReactWidget(EW.MemoryChunkDebugger, 'MemoryChunkDebugger');
+export const MemoryImageGallery = makeReactWidget(EW.MemoryImageGallery, 'MemoryImageGallery');
+export const MemoryFaqManager = makeReactWidget(EW.MemoryFaqManager, 'MemoryFaqManager');
+export const MemoryWikiBrowser = makeReactWidget(EW.MemoryWikiBrowser, 'MemoryWikiBrowser');
+export const MemoryConnectorList = makeReactWidget(EW.MemoryConnectorList, 'MemoryConnectorList');
+export const MemorySyncLogsDrawer = makeReactWidget(EW.MemorySyncLogsDrawer, 'MemorySyncLogsDrawer');
+export const MemoryEmbedConfigurator = makeReactWidget(EW.MemoryEmbedConfigurator, 'MemoryEmbedConfigurator');

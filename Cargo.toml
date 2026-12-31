@@ -8,6 +8,7 @@ members = [
     "crates/memory-jobs",
     "crates/memory-models",
     "crates/memory-telemetry",
+    "crates/memory-mcp",
     "stores/sqlite",
     "stores/postgres",
     "stores/blobs",
@@ -21,6 +22,12 @@ members = [
     "plugins/faq-qa",
     "plugins/wiki",
     "plugins/data-tables",
+    "plugins/connector-bridge",
+    "plugins/privacy-redact",
+    "plugins/personalization",
+    "plugins/web-search",
+    "plugins/rag-chat",
+    "plugins/agentic-rag",
 ]
 resolver = "3"
 
@@ -44,6 +51,7 @@ opensecond-vault = { git = "https://github.com/opensecond/runtime", rev = "1d11e
 opensecond-durable = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-model-gateway = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-runtime-identity = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-connector-core = { git = "https://github.com/opensecond/connectors", rev = "7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08" }
 opensecond-memory-sdk = { path = "crates/memory-sdk" }
 opensecond-memory-kernel = { path = "crates/memory-kernel" }
 opensecond-memory-security = { path = "crates/memory-security" }
@@ -51,6 +59,7 @@ opensecond-memory-auth = { path = "crates/memory-auth" }
 opensecond-memory-jobs = { path = "crates/memory-jobs" }
 opensecond-memory-models = { path = "crates/memory-models" }
 opensecond-memory-telemetry = { path = "crates/memory-telemetry" }
+opensecond-memory-mcp = { path = "crates/memory-mcp" }
 opensecond-memory-sqlite = { path = "stores/sqlite" }
 opensecond-memory-postgres = { path = "stores/postgres" }
 opensecond-memory-blobs = { path = "stores/blobs" }
@@ -64,6 +73,12 @@ opensecond-memory-plugin-multimodal = { path = "plugins/multimodal" }
 opensecond-memory-plugin-faq-qa = { path = "plugins/faq-qa" }
 opensecond-memory-plugin-wiki = { path = "plugins/wiki" }
 opensecond-memory-plugin-data-tables = { path = "plugins/data-tables" }
+opensecond-memory-plugin-connector-bridge = { path = "plugins/connector-bridge" }
+opensecond-memory-plugin-privacy-redact = { path = "plugins/privacy-redact" }
+opensecond-memory-plugin-personalization = { path = "plugins/personalization" }
+opensecond-memory-plugin-web-search = { path = "plugins/web-search" }
+opensecond-memory-plugin-rag-chat = { path = "plugins/rag-chat" }
+opensecond-memory-plugin-agentic-rag = { path = "plugins/agentic-rag" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
@@ -124,6 +139,7 @@ opensecond-memory-auth = { workspace = true }
 opensecond-memory-jobs = { workspace = true }
 opensecond-memory-models = { workspace = true }
 opensecond-memory-telemetry = { workspace = true }
+opensecond-memory-mcp = { workspace = true }
 opensecond-memory-sqlite = { workspace = true, optional = true }
 opensecond-memory-postgres = { workspace = true, optional = true }
 opensecond-memory-blobs = { workspace = true }
@@ -137,14 +153,23 @@ opensecond-memory-plugin-multimodal = { workspace = true }
 opensecond-memory-plugin-faq-qa = { workspace = true }
 opensecond-memory-plugin-wiki = { workspace = true }
 opensecond-memory-plugin-data-tables = { workspace = true }
+opensecond-memory-plugin-connector-bridge = { workspace = true }
+opensecond-memory-plugin-privacy-redact = { workspace = true }
+opensecond-memory-plugin-personalization = { workspace = true }
+opensecond-memory-plugin-web-search = { workspace = true }
+opensecond-memory-plugin-rag-chat = { workspace = true }
+opensecond-memory-plugin-agentic-rag = { workspace = true }
 opensecond-mnemonic = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true, optional = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 sqlx = { workspace = true, optional = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }

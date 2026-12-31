@@ -1,26 +1,41 @@
-//! Enterprise REST API endpoints for Wave 3 knowledge plugins:
+//! Enterprise REST API endpoints for Wave 3 & Wave 4 plugins:
 //!
 //! - `POST /api/v1/documents/parse-preview` — live `ArchiveGuard` + pure-Rust parser + `AdaptiveChunker` debugger.
 //! - `GET/POST /api/v1/faq`, `POST /api/v1/faq/search`, `POST /api/v1/faq/import` — curated FAQ/Q&A.
 //! - `GET/POST /api/v1/wiki/pages`, `GET /api/v1/wiki/lint`, `POST /api/v1/wiki/pages/{id}/revert` — Living Wiki.
 //! - `POST /api/v1/tables/profile`, `POST /api/v1/tables/query` — safe typed JSON `DataTables` analytics.
+//! - `GET /api/v1/connectors/catalog` — enterprise SaaS/file connector catalog.
+//! - `GET/POST /api/v1/privacy/pending`, `POST /api/v1/privacy/pending/{id}/decide` — PII-redacted pending queue.
+//! - `POST /api/v1/chat/stream` (SSE) & `POST /v1/chat/completions` (`OpenAI` drop-in `model: "space:<name>"`).
+//! - `POST /api/v1/embed/{channel}/exchange` — short-lived `ems_` embed session minting.
+//! - `GET/POST /api/v1/mcp/endpoints` & `POST /mcp/{endpoint_id}` — multi-endpoint scoped MCP server.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use opensecond_memory_mcp::{McpEndpointConfig, McpEndpointRegistry};
+use opensecond_memory_plugin_connector_bridge::ConnectorProvider;
 use opensecond_memory_plugin_data_tables::{DataTable, TableQuery};
 use opensecond_memory_plugin_doc_ingest::{
     AdaptiveChunker, ChunkingPolicy, IngestPolicy, LocalRustParser,
 };
 use opensecond_memory_plugin_faq_qa::{FaqCatalog, FaqEntry};
+use opensecond_memory_plugin_personalization::PersonalizationEngine;
+use opensecond_memory_plugin_privacy_redact::PrivacyQueue;
+use opensecond_memory_plugin_rag_chat::{
+    DEFAULT_MMR_LAMBDA, EvidenceCandidate, build_grounded_answer, parse_space_model,
+    select_mmr_with_relaxation, to_openai_chat_completion,
+};
 use opensecond_memory_plugin_wiki::{WikiPage, WikiStore};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
+use super::embed::{DEFAULT_EMBED_TTL_SECS, EmbedChannelConfig, mint_embed_session};
 use super::http::{HttpState, check_auth, unauthorized};
 
 /// Shared runtime state for enterprise knowledge plugin endpoints.
@@ -30,9 +45,15 @@ pub struct EnterprisePluginState {
     pub faq: Arc<FaqCatalog>,
     /// Cognitive Living Wiki store.
     pub wiki: Arc<WikiStore>,
+    /// PII/secret redaction & Pending Confirmation Queue.
+    pub privacy: Arc<PrivacyQueue>,
+    /// Per-principal `DocAffinity` & 3-tier Topic Tracker.
+    pub personalization: Arc<PersonalizationEngine>,
+    /// Multi-endpoint scoped MCP server registry (`/mcp/:endpoint_id`).
+    pub mcp_endpoints: Arc<McpEndpointRegistry>,
 }
 
-/// Returns the Axum sub-router exposing Wave 3 enterprise knowledge endpoints.
+/// Returns the Axum sub-router exposing Wave 3 & Wave 4 enterprise knowledge endpoints.
 pub(crate) fn enterprise_routes() -> Router<HttpState> {
     Router::new()
         .route(
@@ -53,6 +74,32 @@ pub(crate) fn enterprise_routes() -> Router<HttpState> {
         .route("/api/v1/wiki/pages/{id}/revert", post(wiki_revert_handler))
         .route("/api/v1/tables/profile", post(table_profile_handler))
         .route("/api/v1/tables/query", post(table_query_handler))
+        .route(
+            "/api/v1/connectors/catalog",
+            get(connectors_catalog_handler),
+        )
+        .route(
+            "/api/v1/privacy/pending",
+            get(privacy_list_handler).post(privacy_enqueue_handler),
+        )
+        .route(
+            "/api/v1/privacy/pending/{id}/decide",
+            post(privacy_decide_handler),
+        )
+        .route("/api/v1/chat/stream", post(rag_chat_stream_handler))
+        .route(
+            "/v1/chat/completions",
+            post(openai_chat_completions_handler),
+        )
+        .route(
+            "/api/v1/embed/{channel}/exchange",
+            post(embed_exchange_handler),
+        )
+        .route(
+            "/api/v1/mcp/endpoints",
+            get(mcp_endpoints_list_handler).post(mcp_endpoints_register_handler),
+        )
+        .route("/mcp/{endpoint_id}", post(scoped_mcp_post_handler))
 }
 
 #[derive(Debug, Deserialize)]
@@ -337,6 +384,369 @@ async fn table_query_handler(
             Json(json!({ "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+async fn connectors_catalog_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "connectors": ConnectorProvider::catalog() })),
+    )
+        .into_response()
+}
+
+async fn privacy_list_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(q): Query<SpaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let items = state.enterprise.privacy.list_pending(&q.space);
+    (StatusCode::OK, Json(json!({ "items": items }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct PrivacyEnqueueRequest {
+    id: String,
+    space: String,
+    #[serde(default = "default_principal")]
+    principal_id: String,
+    content: String,
+    #[serde(default = "default_pending_reason")]
+    reason: String,
+}
+
+fn default_principal() -> String {
+    "web_user:default".into()
+}
+
+fn default_pending_reason() -> String {
+    "user_confirmation_required".into()
+}
+
+async fn privacy_enqueue_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<PrivacyEnqueueRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let item = state.enterprise.privacy.enqueue(
+        req.id,
+        req.space,
+        req.principal_id,
+        &req.content,
+        req.reason,
+        current_unix_secs(),
+    );
+    (StatusCode::OK, Json(json!({ "item": item }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct PrivacyDecideRequest {
+    approve: bool,
+}
+
+async fn privacy_decide_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<PrivacyDecideRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    match state.enterprise.privacy.decide(&id, req.approve) {
+        Ok(item) => (StatusCode::OK, Json(json!({ "item": item }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RagChatRequest {
+    space: String,
+    query: String,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+async fn collect_grounded_evidence(
+    state: &HttpState,
+    space: &str,
+    query: &str,
+    limit: usize,
+) -> Vec<EvidenceCandidate> {
+    let mut cands = Vec::new();
+    // 1. Curated FAQ exact-match priority
+    for faq in state.enterprise.faq.search(space, query, 3, 0.45) {
+        cands.push(EvidenceCandidate {
+            id: faq.entry.id,
+            title: faq.entry.standard_question,
+            space: faq.entry.space,
+            content: faq.entry.answer,
+            score: faq.score,
+            content_revision: 1,
+            is_image: false,
+            locator: None,
+        });
+    }
+    // 2. Core cognitive recall
+    let mut guard = state.server.lock().await;
+    if let Ok(resp) = guard
+        .engine_mut()
+        .recall(opensecond_memory_sdk::types::RecallRequest {
+            space: Some(space.to_owned()),
+            spaces: Vec::new(),
+            active_space: Some(space.to_owned()),
+            query: query.to_owned(),
+            limit: Some(limit.clamp(1, 20)),
+            graph_hops: Some(1),
+            include_superseded: false,
+            reinforce: Some(true),
+        })
+        .await
+    {
+        for h in resp.hits {
+            let mult = state.enterprise.personalization.affinity_multiplier(
+                &h.fact.space,
+                &h.fact.id,
+                current_unix_secs(),
+            );
+            cands.push(EvidenceCandidate {
+                id: h.fact.id,
+                title: h.fact.subject,
+                space: h.fact.space,
+                content: h.fact.value,
+                score: (h.score * mult).clamp(0.0, 1.0),
+                content_revision: 1,
+                is_image: false,
+                locator: None,
+            });
+        }
+    }
+    select_mmr_with_relaxation(&cands, limit.clamp(1, 12), 0.25, DEFAULT_MMR_LAMBDA)
+}
+
+async fn rag_chat_stream_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<RagChatRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let selected = collect_grounded_evidence(&state, &req.space, &req.query, req.limit).await;
+    let grounded = build_grounded_answer(&req.query, &selected, 2_400);
+    state.metrics.observe_recall(5);
+
+    let mut sse = String::new();
+    let stage_ev = json!({ "stage": "recall", "evidence_count": selected.len() });
+    let citations_ev = json!({ "citations": grounded.citations });
+    let delta_ev = json!({ "delta": grounded.answer });
+    let follow_ev = json!({ "follow_ups": grounded.follow_ups, "abstained": grounded.abstained });
+    let _ = write!(sse, "event: stage\ndata: {stage_ev}\n\n");
+    let _ = write!(sse, "event: citations\ndata: {citations_ev}\n\n");
+    let _ = write!(sse, "event: delta\ndata: {delta_ev}\n\n");
+    let _ = write!(sse, "event: follow_ups\ndata: {follow_ev}\n\n");
+    sse.push_str("event: done\ndata: {\"ok\":true}\n\n");
+
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        )],
+        sse,
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiChatRequest {
+    model: String,
+    messages: Vec<OpenAiMessage>,
+}
+
+async fn openai_chat_completions_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<OpenAiChatRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let space = parse_space_model(&req.model).unwrap_or("personal");
+    let query = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map_or("", |m| m.content.as_str());
+    let selected = collect_grounded_evidence(&state, space, query, 8).await;
+    let grounded = build_grounded_answer(query, &selected, 2_400);
+    let now = current_unix_secs();
+    let body =
+        to_openai_chat_completion(&format!("chatcmpl-osm-{now}"), &req.model, now, &grounded);
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct EmbedExchangeRequest {
+    principal_id: String,
+    #[serde(default)]
+    allowed_spaces: Vec<String>,
+    #[serde(default)]
+    frame_ancestors: Vec<String>,
+}
+
+async fn embed_exchange_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(channel): Path<String>,
+    Json(req): Json<EmbedExchangeRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let cfg = EmbedChannelConfig {
+        channel_id: channel,
+        workspace_id: "default".into(),
+        allowed_spaces: req.allowed_spaces,
+        frame_ancestors: req.frame_ancestors,
+        identity_epoch: 1,
+        ttl_secs: DEFAULT_EMBED_TTL_SECS,
+    };
+    let signing_key = state.auth_token.as_deref().map_or_else(
+        || b"opensecond-memory-local-embed".as_slice(),
+        String::as_bytes,
+    );
+    let grant = mint_embed_session(&cfg, &req.principal_id, signing_key, current_unix_secs());
+    let csp = HeaderValue::from_str(&grant.csp_frame_ancestors)
+        .unwrap_or_else(|_| HeaderValue::from_static("frame-ancestors 'self'"));
+    (
+        StatusCode::OK,
+        [(header::CONTENT_SECURITY_POLICY, csp)],
+        Json(grant),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceQuery {
+    #[serde(default = "default_workspace")]
+    workspace_id: String,
+}
+
+fn default_workspace() -> String {
+    "default".into()
+}
+
+async fn mcp_endpoints_list_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(q): Query<WorkspaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let endpoints = state
+        .enterprise
+        .mcp_endpoints
+        .list_workspace(&q.workspace_id);
+    (StatusCode::OK, Json(json!({ "endpoints": endpoints }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterMcpEndpointRequest {
+    endpoint: McpEndpointConfig,
+    bearer_token: String,
+}
+
+async fn mcp_endpoints_register_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterMcpEndpointRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    match state
+        .enterprise
+        .mcp_endpoints
+        .register(req.endpoint, &req.bearer_token)
+    {
+        Ok(saved) => (StatusCode::OK, Json(json!({ "endpoint": saved }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn scoped_mcp_post_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Path(endpoint_id): Path<String>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("Bearer "))
+        .map_or("", str::trim);
+    let Ok(endpoint) = state
+        .enterprise
+        .mcp_endpoints
+        .authenticate(&endpoint_id, bearer)
+    else {
+        return unauthorized();
+    };
+
+    // Enforce tool-group scope on `tools/call`!
+    if payload.get("method").and_then(Value::as_str) == Some("tools/call")
+        && let Some(tool) = payload
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+        && !endpoint.allows_tool(tool)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": format!("tool '{tool}' is not enabled on MCP endpoint '{endpoint_id}'")
+            })),
+        )
+            .into_response();
+    }
+
+    let mut guard = state.server.lock().await;
+    match guard.handle_value(payload).await {
+        crate::mcp::McpOutcome::Response(resp) | crate::mcp::McpOutcome::Shutdown(Some(resp)) => {
+            (StatusCode::OK, Json(resp)).into_response()
+        }
+        crate::mcp::McpOutcome::NoResponse | crate::mcp::McpOutcome::Shutdown(None) => {
+            StatusCode::ACCEPTED.into_response()
+        }
     }
 }
 

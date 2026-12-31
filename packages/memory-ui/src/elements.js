@@ -3,6 +3,7 @@
 
 import { createMemoryClient, createMemoryStore } from '@opensecond/memory-client';
 import * as W from './widgets.js';
+import * as EW from './enterprise_widgets.js';
 import { h, render } from './vendor/preact-htm.js';
 
 const OBSERVED = ['base-url', 'token', 'space', 'locked-space', 'theme', 'height', 'hide-header', 'hide-settings', 'placeholder', 'readonly'];
@@ -135,6 +136,11 @@ export function registerMemoryElements() {
     onSelect: (memory) => emit('osm-select', { id: memory.id, memory }),
   }));
   defineMemoryElement('opensecond-memory-engine', W.MemoryEnginePanel);
+  defineMemoryElement('opensecond-memory-chat', EW.MemoryChat);
+  defineMemoryElement('opensecond-memory-documents', EW.MemoryDocuments);
+  defineMemoryElement('opensecond-memory-faq', EW.MemoryFaqManager);
+  defineMemoryElement('opensecond-memory-wiki', EW.MemoryWikiBrowser);
+  defineMemoryElement('opensecond-memory-connectors', EW.MemoryConnectorList);
 }
 
 // Auto-register when imported in a browser context.

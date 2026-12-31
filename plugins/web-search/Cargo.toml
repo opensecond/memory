@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-web-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pluggable web search fallback (Tavily, Brave, Exa, SearXNG, Google, Bing) with URL allow/deny filtering and HTML-to-Markdown extraction for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
