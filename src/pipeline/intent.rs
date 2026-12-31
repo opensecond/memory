@@ -401,7 +401,8 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
     let preference_or_persona = PREFERENCE_PERSONA_CUES.iter().any(|c| lower.contains(c));
     let is_aggregation = AGGREGATION_CUES.iter().any(|c| lower.contains(c));
     let is_event_ordering = EVENT_ORDERING_CUES.iter().any(|c| lower.contains(c));
-    let is_contradiction_check = CONTRADICTION_CUES.iter().any(|c| lower.contains(c));
+    let is_contradiction_check =
+        !is_aggregation && CONTRADICTION_CUES.iter().any(|c| lower.contains(c));
     let of_the_count = lower.matches(" of the ").count();
     let is_multi_hop_chain =
         of_the_count >= 2 || MULTI_HOP_CHAIN_CUES.iter().any(|c| lower.contains(c));

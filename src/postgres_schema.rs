@@ -92,6 +92,7 @@ pub fn format_vector_literal(embedding: &[f32]) -> Result<String, MemoryError> {
 /// # Errors
 ///
 /// Returns [`MemoryError::InvalidInput`] if `schema` fails [`validate_schema_name`].
+#[allow(clippy::too_many_lines)]
 pub fn migration_statements(schema: &str) -> Result<Vec<String>, MemoryError> {
     let valid = validate_schema_name(schema)?;
     let q = format!("\"{valid}\"");
@@ -177,6 +178,61 @@ pub fn migration_statements(schema: &str) -> Result<Vec<String>, MemoryError> {
             ON {q}.memory_edges (space_id, to_id)"
     ));
 
+    stmts.push(format!(
+        "CREATE TABLE IF NOT EXISTS {q}.episode_cards (
+            id TEXT NOT NULL,
+            space_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            seq_start BIGINT NOT NULL,
+            seq_end BIGINT NOT NULL,
+            occurred_at TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            summary_md TEXT NOT NULL,
+            entities_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            denials_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            source_fact_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            updated_at BIGINT NOT NULL,
+            PRIMARY KEY (space_id, id)
+        )"
+    ));
+
+    stmts.push(format!(
+        "CREATE INDEX IF NOT EXISTS episode_cards_space_seq_idx
+            ON {q}.episode_cards (space_id, seq_start ASC)"
+    ));
+
+    stmts.push(format!(
+        "CREATE TABLE IF NOT EXISTS {q}.living_rollups (
+            space_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            rollup_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body_md TEXT NOT NULL,
+            item_count BIGINT NOT NULL DEFAULT 0,
+            source_fact_ids_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            version BIGINT NOT NULL DEFAULT 1,
+            updated_at BIGINT NOT NULL,
+            PRIMARY KEY (space_id, kind, rollup_key)
+        )"
+    ));
+
+    stmts.push(format!(
+        "CREATE INDEX IF NOT EXISTS living_rollups_space_kind_idx
+            ON {q}.living_rollups (space_id, kind, updated_at DESC)"
+    ));
+
+    stmts.push(format!(
+        "CREATE TABLE IF NOT EXISTS {q}.consolidation_cursors (
+            space_id TEXT PRIMARY KEY NOT NULL,
+            consolidated_count BIGINT NOT NULL DEFAULT 0,
+            last_fact_updated_at BIGINT NOT NULL DEFAULT 0,
+            backend TEXT NOT NULL DEFAULT 'heuristic',
+            updated_at BIGINT NOT NULL
+        )"
+    ));
+
     Ok(stmts)
 }
 
@@ -241,6 +297,21 @@ mod tests {
             public_stmts
                 .iter()
                 .any(|s| s.contains("\"public\".memory_edges"))
+        );
+        assert!(
+            public_stmts
+                .iter()
+                .any(|s| s.contains("\"public\".episode_cards"))
+        );
+        assert!(
+            public_stmts
+                .iter()
+                .any(|s| s.contains("\"public\".living_rollups"))
+        );
+        assert!(
+            public_stmts
+                .iter()
+                .any(|s| s.contains("\"public\".consolidation_cursors"))
         );
 
         let custom_stmts = migration_statements("plugin_memory").unwrap();

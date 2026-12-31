@@ -169,6 +169,7 @@ impl McpServer {
             "memory_spaces" => self.tool_spaces(),
             "memory_ingest" => self.tool_ingest(args).await,
             "memory_modules" => self.tool_modules(),
+            "memory_consolidate" => self.tool_consolidate(args),
             other => {
                 return jsonrpc_err(id, INVALID_PARAMS, &format!("unknown tool '{other}'"));
             }
@@ -670,6 +671,36 @@ impl McpServer {
         }))
         .map_err(|e| e.to_string())
     }
+
+    fn tool_consolidate(&mut self, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct Args {
+            space: Option<String>,
+            #[serde(default)]
+            dry_run: bool,
+            #[serde(default)]
+            include_rollups: bool,
+            #[serde(default)]
+            list_only: bool,
+        }
+        let parsed: Args = serde_json::from_value(args).map_err(|e| e.to_string())?;
+        if parsed.list_only {
+            let view = self
+                .engine
+                .list_rollups(parsed.space.as_deref(), None)
+                .map_err(|e| e.to_string())?;
+            return serde_json::to_value(view).map_err(|e| e.to_string());
+        }
+        let report = self
+            .engine
+            .consolidate_space(
+                parsed.space.as_deref(),
+                parsed.dry_run,
+                parsed.include_rollups,
+            )
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
 }
 
 fn handle_initialize(params: &Value) -> Value {
@@ -878,6 +909,20 @@ fn handle_tools_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        }),
+        json!({
+            "name": "memory_consolidate",
+            "description": "Run or inspect hierarchical L0->L1->L2 memory consolidation (Episode Cards, Category Inventories, Chronological Topic Arcs, Entity Timelines, and Contradiction Logs) with mandatory cascading tombstone scrubbing.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "space": { "type": "string" },
+                    "dry_run": { "type": "boolean" },
+                    "include_rollups": { "type": "boolean" },
+                    "list_only": { "type": "boolean" }
+                }
             }
         }),
     ];

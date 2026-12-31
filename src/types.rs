@@ -1,5 +1,6 @@
 //! Serializable domain types and request/response DTOs for `opensecond-memory`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -847,4 +848,180 @@ pub struct MemoryStats {
     pub health_due: usize,
     /// Items ordered for active recall review by `opensecond-mnemonic`.
     pub due_queue: Vec<RetentionItemView>,
+}
+
+/// Kind of Level-2 living rollup synthesized during hierarchical consolidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RollupKind {
+    /// Deduplicated inventory of items under a semantic category (e.g. `plant`, `model_kit`).
+    CategoryInventory,
+    /// Chronological progression of facts mentioning a recurring entity/subject.
+    EntityTimeline,
+    /// Whole-history chronological arc of user-driven milestones across episodes.
+    TopicArc,
+    /// Paired contradictory/denial vs affirmative claims detected within a Space.
+    ContradictionLog,
+}
+
+impl RollupKind {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CategoryInventory => "category_inventory",
+            Self::EntityTimeline => "entity_timeline",
+            Self::TopicArc => "topic_arc",
+            Self::ContradictionLog => "contradiction_log",
+        }
+    }
+}
+
+impl fmt::Display for RollupKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RollupKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "category_inventory" => Ok(Self::CategoryInventory),
+            "entity_timeline" => Ok(Self::EntityTimeline),
+            "topic_arc" => Ok(Self::TopicArc),
+            "contradiction_log" => Ok(Self::ContradictionLog),
+            other => Err(format!(
+                "unknown rollup kind '{other}'; expected category_inventory, entity_timeline, topic_arc, or contradiction_log"
+            )),
+        }
+    }
+}
+
+/// One typed item/event extracted into a Level-1 [`EpisodeCard`] with L0 provenance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodeItem {
+    /// Semantic category key (e.g. `plant`, `model_kit`, `project`, `trip`).
+    pub category: String,
+    /// Concrete item or milestone label.
+    pub item: String,
+    /// Action/state verb (e.g. `acquired`, `built`, `led`, `visited`, `updated`).
+    pub action: String,
+    /// Optional date or timestamp anchor from the source episode.
+    #[serde(default)]
+    pub date: String,
+    /// Concise grounded detail snippet from the verbatim user turn.
+    #[serde(default)]
+    pub detail: String,
+    /// Grounded Level-0 `fact_id` that produced this item.
+    pub source_fact_id: String,
+}
+
+/// Level-1 per-session grounded episode card synthesized from Level-0 facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpisodeCard {
+    /// Stable episode card identifier inside `space`.
+    pub id: String,
+    /// Owning Space.
+    pub space: String,
+    /// Logical session identifier grouping related turns/chunks.
+    pub session_id: String,
+    /// First monotonic ingestion sequence index covered by this episode.
+    pub seq_start: u64,
+    /// Last monotonic ingestion sequence index covered by this episode.
+    pub seq_end: u64,
+    /// Best human-readable date/timestamp anchor for this episode.
+    pub occurred_at: String,
+    /// Concise episode title.
+    pub title: String,
+    /// Grounded 1–3 sentence summary derived from user-turn milestones.
+    pub summary_md: String,
+    /// Salient named entities observed in this episode.
+    pub entities: Vec<String>,
+    /// Semantic categories observed in this episode.
+    pub categories: Vec<String>,
+    /// Typed items/acquisitions/milestones grounded to L0 `source_fact_id`s.
+    pub items: Vec<EpisodeItem>,
+    /// Explicit denial/contradiction statements captured with `(source_fact_id, excerpt)`.
+    pub denials: Vec<(String, String)>,
+    /// Ordered L0 `fact_id`s backing this card (for mandatory cascading `on_forget` scrubbing).
+    pub source_fact_ids: Vec<String>,
+    /// Last update timestamp (Unix seconds).
+    pub updated_at: i64,
+}
+
+/// Level-2 living rollup synthesized incrementally from Level-1 [`EpisodeCard`]s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivingRollup {
+    /// Owning Space.
+    pub space: String,
+    /// Rollup family (`category_inventory`, `entity_timeline`, `topic_arc`, `contradiction_log`).
+    pub kind: RollupKind,
+    /// Stable key within `(space, kind)` (e.g. `plant`, `rachel`, `__project_arc__`).
+    pub rollup_key: String,
+    /// Human-readable rollup heading.
+    pub title: String,
+    /// Compact grounded Markdown listing items/events with `[date | fact:<id>]` citations.
+    pub body_md: String,
+    /// Number of distinct grounded items/milestones in this rollup.
+    pub item_count: usize,
+    /// Ordered L0 `fact_id`s backing this rollup (scrubbed immediately on `forget`/`supersede`).
+    pub source_fact_ids: Vec<String>,
+    /// Monotonic rollup version incremented on every consolidation or scrub.
+    pub version: u64,
+    /// Last update timestamp (Unix seconds).
+    pub updated_at: i64,
+}
+
+/// Per-Space consolidation watermark stored in `consolidation_cursors`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsolidationCursor {
+    /// Owning Space.
+    pub space: String,
+    /// Number of active L0 facts processed in the last consolidation pass.
+    pub consolidated_count: usize,
+    /// Max `updated_at` timestamp seen among consolidated facts.
+    pub last_fact_updated_at: i64,
+    /// Backend identifier (`heuristic` or `http:<model>`).
+    pub backend: String,
+    /// Timestamp of the last consolidation pass (Unix seconds).
+    pub updated_at: i64,
+}
+
+/// Summary report returned after running Space consolidation (`L0 → L1 → L2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsolidationReport {
+    /// Consolidated Space.
+    pub space: String,
+    /// Backend used (`heuristic` or `http:<model>`).
+    pub backend: String,
+    /// `true` when executed in dry-run preview mode without persisting to SQLite.
+    pub dry_run: bool,
+    /// Active L0 facts scanned.
+    pub facts_scanned: usize,
+    /// Level-1 episode cards synthesized.
+    pub episode_cards: usize,
+    /// Level-2 living rollups synthesized.
+    pub living_rollups: usize,
+    /// Breakdown of rollups by kind (`category_inventory`, `entity_timeline`, `topic_arc`, `contradiction_log`).
+    pub rollup_counts: BTreeMap<String, usize>,
+    /// Optional preview of generated rollups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rollups: Vec<LivingRollup>,
+    /// Timestamp of completion (Unix seconds).
+    pub consolidated_at: i64,
+}
+
+/// Snapshot of persisted L1 episode cards and L2 living rollups for inspection (UI / API / CLI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollupsView {
+    /// Space inspected (or `"*"` across visible Spaces).
+    pub space: String,
+    /// Persisted L1 episode cards.
+    pub episode_cards: Vec<EpisodeCard>,
+    /// Persisted L2 living rollups.
+    pub living_rollups: Vec<LivingRollup>,
+    /// Per-Space consolidation cursors.
+    pub cursors: Vec<ConsolidationCursor>,
 }

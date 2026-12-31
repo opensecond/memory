@@ -56,6 +56,8 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         .route("/api/review", post(review_handler))
         .route("/api/modules", get(modules_handler))
         .route("/api/modules/mode", post(set_module_mode_handler))
+        .route("/api/rollups", get(rollups_handler))
+        .route("/api/consolidate", post(consolidate_handler))
         .route("/api/setup", get(setup_handler))
 }
 
@@ -830,6 +832,53 @@ async fn set_module_mode_handler(
         axum::Json(json!({ "module_id": id, "mode": body.mode, "manifest": manifest })),
     )
         .into_response()
+}
+
+async fn rollups_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(query): Query<SpaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard.engine().list_rollups(query.space.as_deref(), None) {
+        Ok(view) => (StatusCode::OK, axum::Json(view)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ConsolidateBody {
+    space: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default = "default_true")]
+    include_rollups: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+async fn consolidate_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ConsolidateBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let mut guard = state.server.lock().await;
+    match guard.engine_mut().consolidate_space(
+        body.space.as_deref(),
+        body.dry_run,
+        body.include_rollups,
+    ) {
+        Ok(report) => (StatusCode::OK, axum::Json(report)).into_response(),
+        Err(err) => api_error(&err),
+    }
 }
 
 async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {

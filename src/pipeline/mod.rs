@@ -18,6 +18,7 @@
 pub mod abstention;
 pub mod bm25;
 pub mod chunking;
+pub mod consolidator;
 pub mod context;
 pub mod entity_graph;
 pub mod episodic;
@@ -43,6 +44,11 @@ pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
     PackedMemorySnippet, expand_parent_passage, extract_focused_passage, format_persona_header,
     pack_recall_snippets, pack_recall_snippets_ranked, split_turn_chunks,
+};
+pub use crate::pipeline::consolidator::{
+    ConsolidationOutput, ConsolidationSubsystem, HttpConsolidator, compile_rollups_from_episodes,
+    consolidate_facts_deterministic, scrub_episode_card_for_facts, scrub_rollup_for_facts,
+    select_matching_rollups,
 };
 pub use crate::pipeline::context::{
     AbstentionDecision, Candidate, ForgetEvent, IngestEvent, ModuleMode, RecallContext,
@@ -70,7 +76,7 @@ pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };
 pub use crate::pipeline::timeline::{BiTemporalTimelineSubsystem, TimelineEntry};
-use crate::types::RecallHit;
+use crate::types::{EpisodeCard, LivingRollup, RecallHit};
 
 const MAX_EXPANSION_SEEDS: usize = 8;
 
@@ -125,6 +131,7 @@ pub struct MemoryPipeline {
     abstention_gate: Arc<dyn AbstentionGate>,
     persona_ref: Option<Arc<PersonaSubsystem>>,
     timeline_ref: Option<Arc<BiTemporalTimelineSubsystem>>,
+    consolidation_ref: Option<Arc<ConsolidationSubsystem>>,
     modes: BTreeMap<String, ModuleMode>,
 }
 
@@ -151,6 +158,7 @@ impl MemoryPipeline {
             abstention_gate: Arc::new(PassThroughGate),
             persona_ref: None,
             timeline_ref: None,
+            consolidation_ref: None,
             modes: BTreeMap::new(),
         }
     }
@@ -165,6 +173,7 @@ impl MemoryPipeline {
     /// - `EpisodicSubsystem` (Hierarchical Episodic Consolidation for participants, dates, and decisions)
     /// - `BiTemporalTimelineSubsystem` (Chronological arc stratification, contradiction-denial surfacing, and latest-seq recency)
     /// - `CategoryLedgerSubsystem` (Zero-loss additive category-indexed fact ledger for hypernym counting & aggregation)
+    /// - `ConsolidationSubsystem` (L0→L1→L2 hierarchical episode cards & living rollups for counting, arcs, and contradictions)
     /// - Intent-aware `AdaptiveHybridFusion`
     pub fn multi_subsystem() -> Self {
         let bm25 = Arc::new(OkapiBm25Subsystem::default());
@@ -173,6 +182,7 @@ impl MemoryPipeline {
         let episodic = Arc::new(EpisodicSubsystem::default());
         let timeline = Arc::new(BiTemporalTimelineSubsystem::default());
         let ledger = Arc::new(CategoryLedgerSubsystem::default());
+        let consolidation = Arc::new(ConsolidationSubsystem::default());
         let mut p = Self::default_standard()
             .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
             .with_retriever(bm25 as Arc<dyn Retriever>)
@@ -186,9 +196,12 @@ impl MemoryPipeline {
             .with_ingest_stage(Arc::clone(&timeline) as Arc<dyn IngestStage>)
             .with_retriever(Arc::clone(&timeline) as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&ledger) as Arc<dyn IngestStage>)
-            .with_retriever(ledger as Arc<dyn Retriever>);
+            .with_retriever(ledger as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&consolidation) as Arc<dyn IngestStage>)
+            .with_retriever(Arc::clone(&consolidation) as Arc<dyn Retriever>);
         p.persona_ref = Some(persona);
         p.timeline_ref = Some(timeline);
+        p.consolidation_ref = Some(consolidation);
         p
     }
 
@@ -209,6 +222,7 @@ impl MemoryPipeline {
             abstention_gate: Arc::new(PassThroughGate),
             persona_ref: None,
             timeline_ref: None,
+            consolidation_ref: None,
             modes: BTreeMap::new(),
         }
     }
@@ -235,6 +249,36 @@ impl MemoryPipeline {
             return Vec::new();
         }
         timeline.timeline_arc(space, max_entries)
+    }
+
+    /// Returns matching Level-2 [`LivingRollup`]s for `query` inside `space` if a
+    /// [`ConsolidationSubsystem`] is registered and active in this pipeline.
+    pub fn matching_rollups(
+        &self,
+        space: &str,
+        query: &str,
+        max_rollups: usize,
+    ) -> Vec<LivingRollup> {
+        let Some(ref consolidation) = self.consolidation_ref else {
+            return Vec::new();
+        };
+        if self.mode(IngestStage::id(consolidation.as_ref())) == ModuleMode::Off {
+            return Vec::new();
+        }
+        consolidation.matching_rollups(space, query, max_rollups)
+    }
+
+    /// Loads persisted Level-1 episode cards and Level-2 rollups into the active
+    /// [`ConsolidationSubsystem`] for `space` (no-op if no consolidator is registered).
+    pub fn load_persisted_consolidation(
+        &self,
+        space: &str,
+        episode_cards: Vec<EpisodeCard>,
+        living_rollups: Vec<LivingRollup>,
+    ) {
+        if let Some(ref consolidation) = self.consolidation_ref {
+            consolidation.load_persisted(space, episode_cards, living_rollups);
+        }
     }
 
     /// Returns the active [`ModuleMode`] for `module_id` (defaults to [`ModuleMode::Active`]).

@@ -1123,6 +1123,9 @@
       const qs = [sp, 'status=all'].filter(Boolean).join('&');
       const data = await api(`/api/lessons?${qs}`);
       state.vaultLessons = data.lessons || [];
+    } else if (state.vaultTab === 'rollups') {
+      const qs = sp ? `?${sp}` : '';
+      state.vaultRollups = await api(`/api/rollups${qs}`);
     } else {
       const qs = [sp, 'limit=100'].filter(Boolean).join('&');
       const data = await api(`/api/history?${qs}`);
@@ -1197,6 +1200,39 @@
               ${l.wrong ? `<div class="item-body">What went wrong: ${esc(l.wrong)}</div>` : ''}
             </div>
           `).join('')}</div>`;
+    } else if (state.vaultTab === 'rollups') {
+      const rv = state.vaultRollups || { episode_cards: [], living_rollups: [], cursors: [] };
+      const rollups = rv.living_rollups || [];
+      const episodes = rv.episode_cards || [];
+      bodyHtml = `
+        <div class="filter-row" style="justify-content:space-between;align-items:center">
+          <div style="display:flex;gap:8px;align-items:center">
+            <span class="pill">${episodes.length} L1 episode card(s)</span>
+            <span class="pill">${rollups.length} L2 living rollup(s)</span>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnConsolidateNow" ${ro ? 'disabled' : ''}>Consolidate Now (L0 → L1 → L2)</button>
+        </div>
+        ${rollups.length === 0 ? `<div class="card"><div class="empty">No persisted L2 living rollups yet. Click "Consolidate Now" to synthesize Category Inventories, Entity Timelines, Topic Arcs, and Contradiction Logs.</div></div>` : `
+          <div class="item-list">
+            ${rollups.map((r) => `
+              <div class="card" style="padding:13px 15px">
+                <div class="item-top">
+                  <div>
+                    <div class="item-title">${esc(r.title)}</div>
+                    <div class="item-meta" style="margin-top:4px">
+                      <span class="tag space">${esc(r.space)}</span>
+                      <span class="tag solid">${esc(r.kind)}</span>
+                      <span class="tag">${r.item_count} item(s)</span>
+                      <span>v${r.version} · updated ${fmtTime(r.updated_at)}</span>
+                    </div>
+                  </div>
+                </div>
+                <pre class="item-body" style="margin-top:8px;white-space:pre-wrap;font-family:var(--font-mono);font-size:12px">${esc(r.body_md)}</pre>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      `;
     } else {
       bodyHtml = state.vaultHistory.length === 0
         ? `<div class="card"><div class="empty">No belief-revision receipts yet.</div></div>`
@@ -1224,6 +1260,7 @@
       <div class="tabs">
         <button class="tab ${state.vaultTab === 'facts' ? 'active' : ''}" data-vtab="facts">Facts</button>
         <button class="tab ${state.vaultTab === 'lessons' ? 'active' : ''}" data-vtab="lessons">Lessons &amp; Rules</button>
+        <button class="tab ${state.vaultTab === 'rollups' ? 'active' : ''}" data-vtab="rollups">Rollups (L1/L2)</button>
         <button class="tab ${state.vaultTab === 'history' ? 'active' : ''}" data-vtab="history">Belief Revision Audit Log</button>
       </div>
       ${bodyHtml}
@@ -1241,6 +1278,13 @@
         state.vaultQuery = e.target.value;
         clearTimeout(t);
         t = setTimeout(() => renderVault(), 220);
+      });
+    }
+    if ($('btnConsolidateNow')) {
+      $('btnConsolidateNow').addEventListener('click', async () => {
+        const targetSpace = state.space === '*' ? null : state.space;
+        await api('/api/consolidate', { method: 'POST', body: JSON.stringify({ space: targetSpace, include_rollups: true }) });
+        await renderVault();
       });
     }
     $('content').querySelectorAll('[data-vgraph]').forEach((b) => {
