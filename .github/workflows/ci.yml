@@ -28,15 +28,27 @@ jobs:
       - run: cargo test --no-default-features --lib --locked
 
   installers-and-npm:
-    name: Installers, Scripts, npm Wrapper & Studio
+    name: Installers, Scripts, npm Wrapper & Embeddable UI SDK
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: pnpm
       - run: sh -n install.sh
       - run: bash -n install.sh
       - run: python3 -m py_compile scripts/update-homebrew-formula.py
       - run: node --test npm/opensecond-memory/test/*.test.mjs
-      - run: node --test src/transport/ui/test/*.test.mjs
+      - run: node scripts/sync-standalone-ui.mjs --check
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @opensecond/memory-client test
+      - run: pnpm --filter @opensecond/memory-ui test
+      - run: pnpm --filter @opensecond/memory-example-react-host build
+      - run: npm pack --dry-run
+        working-directory: packages/memory-client
+      - run: npm pack --dry-run
+        working-directory: packages/memory-ui

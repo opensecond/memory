@@ -1,0 +1,46 @@
+{
+  "name": "@opensecond/memory-client",
+  "version": "0.1.0",
+  "description": "Zero-dependency headless TypeScript/ESM client, pluggable MemoryTransport, instance-scoped reactive store, and Living Map layout engine for opensecond-memory.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./transport": {
+      "types": "./src/index.d.ts",
+      "import": "./src/transport.js"
+    },
+    "./store": {
+      "types": "./src/index.d.ts",
+      "import": "./src/store.js"
+    },
+    "./map": {
+      "types": "./src/map.d.ts",
+      "import": "./src/map/index.js"
+    },
+    "./lib": {
+      "types": "./src/lib.d.ts",
+      "import": "./src/lib/index.js"
+    }
+  },
+  "files": [
+    "src/**/*.js",
+    "src/**/*.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opensecond/memory.git",
+    "directory": "packages/memory-client"
+  }
+}

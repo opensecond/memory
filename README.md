@@ -91,6 +91,34 @@ Local SQLite (WAL + FTS5 BM25)  <--- optional --->  Local HTTP Embedder
 
 All core grounding, belief-revision, concept-graph, FSRS-5, and Scope-isolation algorithms come directly from [`opensecond/cognition`](https://github.com/opensecond/cognition) — zero duplicated math.
 
+### Multi-Crate Microkernel Workspace (`MemoryPlugin`)
+
+The Rust codebase is structured as a strict microkernel workspace with compile-time boundary guards (`tests/workspace_boundaries.rs` and `tests/plugin_deletion.rs`):
+
+| Crate | Path | Responsibility |
+| --- | --- | --- |
+| `opensecond-memory-sdk` | `crates/memory-sdk/` | Zero-I/O canonical types, `MemoryStore`, `MemoryPlugin`, `RollupProvider`, and pipeline stage traits |
+| `opensecond-memory-kernel` | `crates/memory-kernel/` | Pure zero-I/O `MemoryPipeline` orchestrator, `MemoryPluginRegistry`, `ModuleMode` (`Off` / `Shadow` / `Active`), and `on_forget` tombstone broadcasting |
+| `opensecond-memory-sqlite` | `stores/sqlite/` | Local SQLite WAL + FTS5 storage backend |
+| `opensecond-memory-postgres` | `stores/postgres/` | Multi-tenant PostgreSQL + `pgvector` storage adapter contract |
+| `opensecond-memory-plugin-lexical` | `plugins/lexical/` | BM25 FTS5 lexical retriever plugin |
+| `opensecond-memory-plugin-vector` | `plugins/vector/` | Dense cosine embedding retriever plugin |
+| `opensecond-memory-plugin-graph` | `plugins/graph/` | Space-isolated concept graph & 2-hop bridge-entity plugin |
+| `opensecond-memory-plugin-rerank` | `plugins/rerank/` | Stage-2 cross-encoder reranker & calibrated abstention plugin |
+| `opensecond-memory-plugin-model-4b` | `plugins/model-4b/` | Local 4B cognitive model extraction, verification & consolidation plugin |
+| `opensecond-memory` | `.` (root) | Backward-compatible facade, CLI, stdio/HTTP MCP server, and embedded Studio UI |
+
+### Embeddable UI Component SDK (`@opensecond/memory-client` & `@opensecond/memory-ui`)
+
+Embed either the complete `<MemoryStudio />` or individual composable widgets (`<MemoryAsk />`, `<MemoryMap />`, `<MemoryReader />`, `<MemoryList />`, `<MemoryComposer />`, `<MemoryEnginePanel />`) inside any **React 18/19**, **Preact**, **Vue**, **Svelte**, or plain **HTML** application with zero global CSS leakage (`@layer opensecond-memory` + `.osm-root` + `--osm-*` brand tokens) and pluggable `MemoryTransport`:
+
+```tsx
+import '@opensecond/memory-ui/styles.css';
+import { MemoryAsk, MemoryMap, MemoryProvider, MemoryStudio } from '@opensecond/memory-ui/react';
+```
+
+See [`docs/EMBEDDING_UI.md`](docs/EMBEDDING_UI.md) for the full integration guide and [`examples/react-host/`](examples/react-host/) for a working Vite + React 19 + Tailwind CSS v4 host app.
+
 ---
 
 ## Why This vs Flat Markdown Memory?

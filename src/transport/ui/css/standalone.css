@@ -1,0 +1,14 @@
+/* Standalone page wrapper for `opensecond-memory ui`.
+ * Embedded host apps do NOT import this file — they only import `@opensecond/memory-ui/styles.css`. */
+html {
+  scrollbar-gutter: stable;
+  background: #fdfcf9;
+}
+html[data-theme="dark"] {
+  background: #121110;
+}
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: inherit;
+}
