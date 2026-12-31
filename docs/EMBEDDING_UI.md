@@ -11,21 +11,20 @@ OpenSecond Memory ships both a zero-dependency standalone binary UI (`opensecond
 
 > **Note:** `@opensecond/memory-client` and `@opensecond/memory-ui` are currently workspace packages inside this repository (`packages/memory-client` and `packages/memory-ui`) while npm publishing is being finalized.
 
-Inside a workspace or checkout of this repo:
+Inside a checkout of this repo:
 
 ```bash
 pnpm install
 ```
 
-Or reference the package paths directly from your `package.json`:
+To install them into another project (resolving internal `workspace:*` references cleanly):
 
-```json
-{
-  "dependencies": {
-    "@opensecond/memory-client": "file:../memory/packages/memory-client",
-    "@opensecond/memory-ui": "file:../memory/packages/memory-ui"
-  }
-}
+```bash
+# Inside your opensecond/memory checkout:
+pnpm -r --filter './packages/*' pack --pack-destination ~/osm-packages
+
+# Inside your host app:
+npm install ~/osm-packages/*.tgz
 ```
 
 > **React / Next.js / Vite apps:** import from `@opensecond/memory-ui/react`.  

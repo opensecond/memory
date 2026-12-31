@@ -1461,11 +1461,11 @@ fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
             return;
         }
         let mut backfilled = 0_usize;
-        let mut consecutive_failures = 0_usize;
+        let mut consecutive_unreachable = 0_usize;
         for item in pending {
             match client.embed(&item.text).await {
                 Ok(vec) => {
-                    consecutive_failures = 0;
+                    consecutive_unreachable = 0;
                     let guard = server.lock().await;
                     if guard
                         .engine()
@@ -1482,13 +1482,19 @@ fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
                     }
                 }
                 Err(err) => {
-                    consecutive_failures += 1;
                     tracing::warn!(
                         "background embedding backfill failed for {}: {err}",
                         item.fact_id
                     );
-                    if consecutive_failures >= 3 {
-                        break;
+                    if is_embedding_http_rejection(&err) {
+                        // Server is reachable and only rejected this input (e.g. oversized text);
+                        // skip it so older facts behind it are never blocked.
+                        consecutive_unreachable = 0;
+                    } else {
+                        consecutive_unreachable += 1;
+                        if consecutive_unreachable >= 3 {
+                            break;
+                        }
                     }
                 }
             }
@@ -1499,14 +1505,31 @@ fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
     });
 }
 
+fn is_embedding_http_rejection(err: &MemoryError) -> bool {
+    err.to_string()
+        .contains("embedding endpoint returned HTTP ")
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory as _;
 
-    use super::Cli;
+    use super::{Cli, is_embedding_http_rejection};
+    use crate::error::MemoryError;
 
     #[test]
     fn cli_command_tree_has_no_conflicting_flags() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn embedding_http_rejection_distinguishes_per_item_errors_from_unreachable() {
+        let http_500 = MemoryError::Embedding(
+            "embedding endpoint returned HTTP 500 Internal Server Error".to_owned(),
+        );
+        let conn_refused =
+            MemoryError::Embedding("error sending request: connection refused".to_owned());
+        assert!(is_embedding_http_rejection(&http_500));
+        assert!(!is_embedding_http_rejection(&conn_refused));
     }
 }
