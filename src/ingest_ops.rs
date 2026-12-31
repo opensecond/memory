@@ -8,8 +8,8 @@ use crate::error::MemoryError;
 use crate::pipeline::extractor::HttpFactExtractor;
 use crate::store::MemoryEngine;
 use crate::types::{
-    AuthorityTier, FactRecord, ImportReceipt, IngestReceipt, IngestRequest, RememberRequest,
-    WriteGateAction, WriteGateDecision,
+    AuthorityTier, FactRecord, ImportReceipt, IngestCandidate, IngestReceipt, IngestRequest,
+    RememberRequest, WriteGateAction, WriteGateDecision,
 };
 
 const MAX_IMPORT_SECTION_CHARS: usize = 1_600;
@@ -260,8 +260,16 @@ impl MemoryEngine {
         let mut stored = 0_usize;
         let mut skipped_noop = 0_usize;
         let mut fact_ids = Vec::new();
+        let mut previews = Vec::new();
 
         for cand in candidates {
+            if req.dry_run {
+                previews.push(IngestCandidate {
+                    title: cand.title.clone(),
+                    value: cand.value.clone(),
+                    category: cand.category.clone(),
+                });
+            }
             let decision = evaluate_write_gate_against(
                 &active_snapshot,
                 &cand.subject,
@@ -312,6 +320,7 @@ impl MemoryEngine {
             skipped_noop,
             fact_ids,
             decisions,
+            candidates: previews,
         })
     }
 

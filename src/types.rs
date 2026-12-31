@@ -414,6 +414,29 @@ pub struct IngestReceipt {
     pub fact_ids: Vec<String>,
     /// Per-candidate write-gate decisions.
     pub decisions: Vec<WriteGateDecision>,
+    /// What a dry run would store, in the same order as [`Self::decisions`] (empty otherwise).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<IngestCandidate>,
+}
+
+/// One assertion found in ingested text, as a dry run would store it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestCandidate {
+    /// Display title.
+    pub title: String,
+    /// Assertion text.
+    pub value: String,
+    /// Grouping category.
+    pub category: String,
+}
+
+/// Every version that has held one memory's slot, with the revisions that led there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactTrail {
+    /// Facts sharing the slot, newest first (including superseded and retracted ones).
+    pub versions: Vec<FactRecord>,
+    /// Revision receipts for the slot, newest first.
+    pub history: Vec<RevisionHistoryEntry>,
 }
 
 /// Summary receipt returned by `import` over Markdown files or directories.

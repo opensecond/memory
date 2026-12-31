@@ -1,6 +1,8 @@
 //! Embedded standalone Web UI ("OpenSecond Memory Studio") and JSON API mounted alongside
 //! `/mcp` and `/health` on the Streamable HTTP server.
 //!
+//! The page itself is a set of plain files under `src/transport/ui/`, embedded by `assets`.
+//!
 //! Every `/api/*` endpoint enforces the exact same Bearer token check (when `--token` is set)
 //! and [`crate::space::AccessPolicy`] (`--space`, `--read-spaces`, `--write-space`, `--readonly`)
 //! as `/mcp`.
@@ -11,15 +13,15 @@ use std::time::Instant;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::MemoryError;
 use crate::pipeline::context::ModuleMode;
-use crate::setup::{SetupClient, SetupOptions, render_setup};
-use crate::store::{MemoryEngine, now_unix_secs};
+use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
+use crate::store::{MAX_LISTED_FACTS, MemoryEngine, now_unix_secs};
 use crate::transport::http::{HttpState, check_auth, unauthorized};
 use crate::types::{
     AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, ForgetRequest,
@@ -27,18 +29,28 @@ use crate::types::{
     RememberLinkInput, RememberRequest, RetentionItemView, RevisionHistoryEntry,
 };
 
-const INDEX_HTML: &str = include_str!("ui/index.html");
+mod assets;
+mod map;
 
-/// Returns the Axum routes serving the standalone Web UI (`GET /`) and its JSON API (`/api/*`).
+/// How far back `GET /api/pulse` looks for memories that other apps just used.
+const PULSE_WINDOW_SECS: i64 = 60;
+
+/// Returns the Axum routes serving the standalone Web UI (`GET /`, `/assets/*`) and its JSON API
+/// (`/api/*`).
 pub(crate) fn ui_routes() -> Router<HttpState> {
     Router::new()
-        .route("/", get(index_handler))
+        .route("/", get(assets::index_handler))
+        .route("/assets/{*path}", get(assets::asset_handler))
         .route("/api/overview", get(overview_handler))
+        .route("/api/pulse", get(pulse_handler))
+        .route("/api/map", get(map_handler))
         .route(
             "/api/facts",
             get(list_facts_handler).post(create_fact_handler),
         )
         .route("/api/facts/pin", post(pin_fact_handler))
+        .route("/api/facts/revise", post(revise_fact_handler))
+        .route("/api/facts/trail", get(fact_trail_handler))
         .route("/api/forget", post(forget_handler))
         .route("/api/recall", post(recall_handler))
         .route("/api/ingest", post(ingest_handler))
@@ -52,6 +64,7 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         .route("/api/lessons/promote", post(promote_lesson_handler))
         .route("/api/lessons/drop", post(drop_lesson_handler))
         .route("/api/conflicts", get(conflicts_handler))
+        .route("/api/conflicts/resolve", post(resolve_conflict_handler))
         .route("/api/history", get(history_handler))
         .route("/api/review", post(review_handler))
         .route("/api/modules", get(modules_handler))
@@ -59,14 +72,6 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         .route("/api/rollups", get(rollups_handler))
         .route("/api/consolidate", post(consolidate_handler))
         .route("/api/setup", get(setup_handler))
-}
-
-async fn index_handler() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        Html(INDEX_HTML),
-    )
 }
 
 fn api_error(err: &MemoryError) -> Response {
@@ -184,6 +189,48 @@ async fn overview_handler(
     (StatusCode::OK, axum::Json(resp)).into_response()
 }
 
+/// Lets an open page notice cheaply that something changed, and which memories were just used.
+async fn pulse_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    let engine = guard.engine();
+    let used = engine.recalled_since(now_unix_secs() - PULSE_WINDOW_SECS, 24);
+    match engine.change_stamp().and_then(|stamp| Ok((stamp, used?))) {
+        Ok((stamp, used)) => {
+            let used: Vec<Value> = used
+                .into_iter()
+                .map(|(id, at)| json!({ "id": id, "at": at }))
+                .collect();
+            (
+                StatusCode::OK,
+                axum::Json(json!({ "stamp": stamp, "used": used })),
+            )
+                .into_response()
+        }
+        Err(err) => api_error(&err),
+    }
+}
+
+async fn map_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(query): Query<SpaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    let engine = guard.engine();
+    match resolve_query_spaces(engine, query.space.as_deref())
+        .and_then(|spaces| map::map_view(engine, &spaces, now_unix_secs()))
+    {
+        Ok(view) => (StatusCode::OK, axum::Json(view)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct FactsQuery {
     space: Option<String>,
@@ -191,6 +238,25 @@ struct FactsQuery {
     category: Option<String>,
     q: Option<String>,
     limit: Option<usize>,
+}
+
+/// A fact together with how well it is currently remembered.
+#[derive(Debug, Serialize)]
+struct FactCard {
+    #[serde(flatten)]
+    fact: FactRecord,
+    #[serde(flatten)]
+    strength: Option<Strength>,
+}
+
+#[derive(Debug, Serialize)]
+struct Strength {
+    retrievability: Option<f64>,
+    health: String,
+    stability_days: Option<f64>,
+    review_count: u32,
+    last_review_at: Option<i64>,
+    next_due_at: Option<i64>,
 }
 
 async fn list_facts_handler(
@@ -207,7 +273,7 @@ async fn list_facts_handler(
         Ok(s) => s,
         Err(err) => return api_error(&err),
     };
-    let limit = query.limit.unwrap_or(200).clamp(1, 500);
+    let limit = query.limit.unwrap_or(200).clamp(1, MAX_LISTED_FACTS);
     let mut facts: Vec<FactRecord> = Vec::new();
     for sp in &target_spaces {
         match engine.list_facts(
@@ -240,7 +306,30 @@ async fn list_facts_handler(
             .then_with(|| a.id.cmp(&b.id))
     });
     facts.truncate(limit);
-    (StatusCode::OK, axum::Json(json!({ "facts": facts }))).into_response()
+
+    let now = now_unix_secs();
+    let mut strengths = BTreeMap::new();
+    for sp in &target_spaces {
+        match engine.retention_at(Some(sp), now) {
+            Ok(items) => strengths.extend(items),
+            Err(err) => return api_error(&err),
+        }
+    }
+    let cards: Vec<FactCard> = facts
+        .into_iter()
+        .map(|fact| FactCard {
+            strength: strengths.remove(&fact.id).map(|item| Strength {
+                retrievability: item.retrievability,
+                health: item.health,
+                stability_days: item.stability_days,
+                review_count: item.review_count,
+                last_review_at: item.last_review_at,
+                next_due_at: item.next_due_at,
+            }),
+            fact,
+        })
+        .collect();
+    (StatusCode::OK, axum::Json(json!({ "facts": cards }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,6 +406,56 @@ async fn pin_fact_handler(
         .set_fact_pinned(body.space.as_deref(), &body.fact_id, body.pinned)
     {
         Ok(fact) => (StatusCode::OK, axum::Json(fact)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviseFactBody {
+    space: Option<String>,
+    fact_id: String,
+    value: String,
+}
+
+async fn revise_fact_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ReviseFactBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let mut guard = state.server.lock().await;
+    match guard
+        .engine_mut()
+        .revise(body.space.as_deref(), &body.fact_id, &body.value)
+        .await
+    {
+        Ok(receipt) => (StatusCode::OK, axum::Json(receipt)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TrailQuery {
+    space: Option<String>,
+    fact_id: String,
+}
+
+async fn fact_trail_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(query): Query<TrailQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard
+        .engine()
+        .fact_trail(query.space.as_deref(), &query.fact_id)
+    {
+        Ok(trail) => (StatusCode::OK, axum::Json(trail)).into_response(),
         Err(err) => api_error(&err),
     }
 }
@@ -725,10 +864,47 @@ async fn conflicts_handler(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct ResolveConflictBody {
+    space: Option<String>,
+    conflict_id: String,
+    claim_id: String,
+    note: Option<String>,
+}
+
+async fn resolve_conflict_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<ResolveConflictBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let mut guard = state.server.lock().await;
+    match guard.engine_mut().resolve_conflict_at(
+        body.space.as_deref(),
+        &body.conflict_id,
+        &body.claim_id,
+        body.note.as_deref(),
+        now_unix_secs(),
+    ) {
+        Ok(entry) => (StatusCode::OK, axum::Json(entry)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct HistoryQuery {
     space: Option<String>,
     limit: Option<usize>,
+}
+
+/// One revision receipt with the title of the memory it is about.
+#[derive(Debug, Serialize)]
+struct HistoryRow {
+    #[serde(flatten)]
+    entry: RevisionHistoryEntry,
+    title: Option<String>,
 }
 
 async fn history_handler(
@@ -754,7 +930,17 @@ async fn history_handler(
     }
     history.sort_by_key(|a| std::cmp::Reverse(a.at_secs));
     history.truncate(limit);
-    (StatusCode::OK, axum::Json(json!({ "history": history }))).into_response()
+    let rows: Vec<HistoryRow> = history
+        .into_iter()
+        .map(|entry| {
+            let title = entry
+                .fact_id
+                .as_deref()
+                .and_then(|id| engine.fact_title(Some(&entry.space), id).ok().flatten());
+            HistoryRow { entry, title }
+        })
+        .collect();
+    (StatusCode::OK, axum::Json(json!({ "history": rows }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -894,6 +1080,11 @@ async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
     let opts = SetupOptions {
         binary: "opensecond-memory".to_owned(),
         http_url: Some(http_url.clone()),
+        http_auth: if state.auth_token.is_some() {
+            HttpAuth::Bearer
+        } else {
+            HttpAuth::Open
+        },
         ..SetupOptions::default()
     };
     let clients = [

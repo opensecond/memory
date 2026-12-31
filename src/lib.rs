@@ -2,6 +2,7 @@
 //! directly on `opensecond/cognition` (`opensecond-ground`, `opensecond-revision`,
 //! `opensecond-mnemonic`, and `opensecond-scope`) plus local SQLite WAL + FTS5.
 
+pub mod affinity;
 #[cfg(feature = "sqlite")]
 pub mod cli;
 pub mod cognition;
