@@ -260,8 +260,11 @@ llama-server -m ~/.opensecond-memory/models/bge-reranker-v2-m3-Q8_0.gguf \
 
 # 3. The 4B model, about 3.2 GiB of VRAM
 llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf \
-  --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on --jinja --port 18997
+  --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on -ctk q8_0 -ctv q8_0 \
+  --jinja --port 18997
 ```
+
+Together they take about 4.5 GiB of VRAM. They also run without a graphics card, only slower.
 
 Then run one memory server for all your apps:
 
