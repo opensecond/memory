@@ -7,22 +7,19 @@
 //!    excerpt(s) within `max_chars`.
 //! 2. **Rank-1 context starvation:** [`pack_recall_snippets`] enforces a fair per-hit character
 //!    budget so one massive Rank-1 conversation can never crowd out Rank-2..Rank-5 memories on
-//!    multi-session questions, while optionally surfacing Space-scoped [`PersonaSignal`] traits
-//!    for preference/persona queries.
+//!    multi-session questions, while optionally prepending a compact Living Observational Memory
+//!    Card or L2 rollup header produced by the local cognitive memory model.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::pipeline::intent::classify_query_intent;
-use crate::pipeline::persona::{PersonaKind, PersonaSignal};
-use crate::pipeline::verifier::find_contradiction_pair;
 use crate::types::RecallHit;
 
 /// One budgeted, query-focused memory passage ready to pass to an LLM reader or MCP caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedMemorySnippet {
-    /// Fact identifier (or `"living_persona"` for the synthetic Space-scoped persona card).
+    /// Fact identifier (or `"observational_memory"` for the Space-scoped L2 memory card).
     pub fact_id: String,
     /// Subject / session identifier.
     pub subject: String,
@@ -401,167 +398,14 @@ fn head_and_tail(s: &str, max_chars: usize) -> String {
     format!("{head}\n[...]\n{tail}")
 }
 
-/// Formats a compact `[Conflicting Claims Detected — Paired Provenance]` header when `query`
-/// asks to verify prior self-claims (`intent.is_contradiction_check`) and `hits` contain BOTH
-/// an affirmative claim and a denial/negation claim sharing selective query terms.
-///
-/// Strictly additive and grounded to verbatim excerpts with fact provenance so downstream
-/// Readers and Agents explicitly report the unresolved conflict instead of silently picking
-/// only one side.
-#[must_use]
-pub fn format_contradiction_pair_header(
-    query: &str,
-    hits: &[RecallHit],
-    max_chars: usize,
-) -> Option<String> {
-    if hits.is_empty() || max_chars < 120 {
-        return None;
-    }
-    if !classify_query_intent(query).is_contradiction_check {
-        return None;
-    }
-    let ((aff_label, aff_text), (den_label, den_text)) = find_contradiction_pair(query, hits)?;
-    let full = format!(
-        "[Conflicting Claims Detected — Paired Provenance]\n\
-         - Affirmative ({aff_label}): {aff_text}\n\
-         - Contradicting/Denial ({den_label}): {den_text}"
-    );
-    Some(take_chars(&full, max_chars))
-}
-
-/// Formats the Space's most relevant [`PersonaSignal`] entries as a compact `[Compiled Living Persona]`
-/// header when `query` carries preference/persona/personal-background intent.
-#[must_use]
-pub fn format_persona_header(
-    query: &str,
-    profile: &[PersonaSignal],
-    max_chars: usize,
-) -> Option<String> {
-    if profile.is_empty() || max_chars < 80 {
-        return None;
-    }
-    let intent = classify_query_intent(query);
-    if !intent.preference_or_persona {
-        return None;
-    }
-
-    let q_terms = extract_query_terms(query);
-    let mut scored: Vec<(f64, &PersonaSignal)> = profile
-        .iter()
-        .map(|sig| {
-            let low = sig.excerpt.to_lowercase();
-            let mut s = match sig.kind {
-                PersonaKind::UpdateOrForget => 1.4,
-                PersonaKind::Health => 1.2,
-                PersonaKind::Preference => 1.1,
-                PersonaKind::Background | PersonaKind::Habit => 1.0,
-            };
-            for term in &q_terms {
-                if low.contains(term.as_str()) {
-                    s += 2.0;
-                }
-            }
-            (s, sig)
-        })
-        .collect();
-
-    scored.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
-            .then_with(|| a.1.fact_id.cmp(&b.1.fact_id))
-    });
-
-    let mut out = String::from("[Compiled Living Persona — Space Profile]\n");
-    let mut seen_excerpts: BTreeSet<&str> = BTreeSet::new();
-    let mut added = 0_usize;
-    for (_, sig) in scored {
-        if !seen_excerpts.insert(sig.excerpt.as_str()) {
-            continue;
-        }
-        let line = format!("- ({:?}) {}\n", sig.kind, sig.excerpt);
-        if out.chars().count() + line.chars().count() > max_chars {
-            break;
-        }
-        out.push_str(&line);
-        added += 1;
-        if added >= 8 {
-            break;
-        }
-    }
-    (added > 0).then_some(out.trim_end().to_owned())
-}
-
 /// Packs ranked [`RecallHit`]s into fair per-hit focused passages within `max_total_chars`,
 /// guaranteeing that one oversized Rank-1 transcript cannot starve Ranks #2..#k and optionally
-/// prepending the Space's compiled living persona card for preference/persona queries.
+/// prepending a Space-scoped Living Observational Memory Card (`observational_card`).
 #[must_use]
 pub fn pack_recall_snippets(
     query: &str,
     hits: &[RecallHit],
-    persona_profile: Option<&[PersonaSignal]>,
-    max_total_chars: usize,
-    per_hit_cap: usize,
-) -> Vec<PackedMemorySnippet> {
-    pack_recall_snippets_inner(
-        query,
-        hits,
-        persona_profile,
-        false,
-        max_total_chars,
-        per_hit_cap,
-    )
-}
-
-/// Variant of [`pack_recall_snippets`] that preserves the caller's pre-ranked `persona_profile`
-/// order (e.g. from [`crate::pipeline::HttpReranker::rerank_persona_signals`]) verbatim inside
-/// the `[Compiled Living Persona — Space Profile]` header.
-#[must_use]
-pub fn pack_recall_snippets_ranked(
-    query: &str,
-    hits: &[RecallHit],
-    ranked_persona: Option<&[PersonaSignal]>,
-    max_total_chars: usize,
-    per_hit_cap: usize,
-) -> Vec<PackedMemorySnippet> {
-    pack_recall_snippets_inner(
-        query,
-        hits,
-        ranked_persona,
-        true,
-        max_total_chars,
-        per_hit_cap,
-    )
-}
-
-fn format_persona_header_ordered(profile: &[PersonaSignal], max_chars: usize) -> Option<String> {
-    if profile.is_empty() || max_chars < 80 {
-        return None;
-    }
-    let mut out = String::from("[Compiled Living Persona — Space Profile]\n");
-    let mut seen_excerpts: BTreeSet<&str> = BTreeSet::new();
-    let mut added = 0_usize;
-    for sig in profile {
-        if !seen_excerpts.insert(sig.excerpt.as_str()) {
-            continue;
-        }
-        let line = format!("- ({:?}) {}\n", sig.kind, sig.excerpt);
-        if out.chars().count() + line.chars().count() > max_chars {
-            break;
-        }
-        out.push_str(&line);
-        added += 1;
-        if added >= 10 {
-            break;
-        }
-    }
-    (added > 0).then_some(out.trim_end().to_owned())
-}
-
-fn pack_recall_snippets_inner(
-    query: &str,
-    hits: &[RecallHit],
-    persona_profile: Option<&[PersonaSignal]>,
-    persona_pre_ranked: bool,
+    observational_card: Option<&str>,
     max_total_chars: usize,
     per_hit_cap: usize,
 ) -> Vec<PackedMemorySnippet> {
@@ -569,41 +413,20 @@ fn pack_recall_snippets_inner(
         return Vec::new();
     }
 
-    let mut out: Vec<PackedMemorySnippet> = Vec::with_capacity(hits.len() + 2);
+    let mut out: Vec<PackedMemorySnippet> = Vec::with_capacity(hits.len() + 1);
     let mut used_chars = 0_usize;
 
-    let contra_budget = (max_total_chars / 8).clamp(240, 800);
-    if let Some(contra_header) = format_contradiction_pair_header(query, hits, contra_budget) {
-        used_chars += contra_header.chars().count();
+    if let Some(card) = observational_card.map(str::trim).filter(|c| !c.is_empty()) {
+        let card_budget = (max_total_chars / 3).clamp(600, 6_000);
+        let clipped = take_chars(card, card_budget);
+        used_chars += clipped.chars().count();
         out.push(PackedMemorySnippet {
-            fact_id: "contradiction_pair".to_owned(),
-            subject: "contradiction_pair".to_owned(),
-            title: "Conflicting Claims Detected".to_owned(),
-            text: contra_header,
-            score: hits.first().map_or(1.0, |h| h.score + 0.02),
+            fact_id: "observational_memory".to_owned(),
+            subject: "observational_memory".to_owned(),
+            title: "Living Observational Memory Card".to_owned(),
+            text: clipped,
+            score: hits.first().map_or(1.0, |h| h.score + 0.01),
         });
-    }
-
-    if let Some(profile) = persona_profile {
-        let persona_budget = (max_total_chars / 7).clamp(400, 1_800);
-        let header = if persona_pre_ranked {
-            classify_query_intent(query)
-                .preference_or_persona
-                .then(|| format_persona_header_ordered(profile, persona_budget))
-                .flatten()
-        } else {
-            format_persona_header(query, profile, persona_budget)
-        };
-        if let Some(header) = header {
-            used_chars += header.chars().count();
-            out.push(PackedMemorySnippet {
-                fact_id: "living_persona".to_owned(),
-                subject: "living_persona".to_owned(),
-                title: "Compiled Living Persona".to_owned(),
-                text: header,
-                score: hits.first().map_or(1.0, |h| h.score + 0.01),
-            });
-        }
     }
 
     let remaining_total = max_total_chars.saturating_sub(used_chars);
@@ -839,65 +662,5 @@ mod tests {
             expanded.contains("$400,000"),
             "expanded parent window must prepend triggering user: turn, got: {expanded}"
         );
-    }
-
-    #[test]
-    fn contradiction_pair_header_surfaces_both_affirmative_and_denial_provenance() {
-        use crate::types::{AuthorityTier, FactRecord, FactStatus};
-
-        let make_hit = |id: &str, title: &str, value: &str| RecallHit {
-            fact: FactRecord {
-                id: id.to_owned(),
-                space: "s1".to_owned(),
-                subject: "sess".to_owned(),
-                attribute: "session".to_owned(),
-                title: title.to_owned(),
-                value: value.to_owned(),
-                category: "session".to_owned(),
-                authority: AuthorityTier::Owner,
-                source: "user".to_owned(),
-                evidence: None,
-                slot_key: format!("s1:{id}"),
-                entity_id: "ent:user".to_owned(),
-                claim_id: format!("claim:{id}"),
-                status: FactStatus::Active,
-                superseded_by: None,
-                pinned: false,
-                valid_from: 100,
-                valid_until: None,
-                created_at: 100,
-                updated_at: 100,
-                last_recalled_at: None,
-                tags: Vec::new(),
-            },
-            score: 0.9,
-            lexical_score: 0.9,
-            graph_activation: 0.0,
-            embedding_score: None,
-            retrievability: Some(1.0),
-            health: "solid".to_owned(),
-        };
-
-        let hits = vec![
-            make_hit(
-                "f1",
-                "Session 1",
-                "user: I set up OPENWEATHER_API_KEY as my API key in .env.",
-            ),
-            make_hit(
-                "f2",
-                "Session 2",
-                "user: I have never obtained an API key for this project.",
-            ),
-        ];
-        let hdr = format_contradiction_pair_header(
-            "Have I obtained an API key for this project?",
-            &hits,
-            800,
-        )
-        .expect("should emit paired contradiction header");
-        assert!(hdr.contains("Conflicting Claims Detected"));
-        assert!(hdr.contains("OPENWEATHER_API_KEY"));
-        assert!(hdr.contains("never obtained"));
     }
 }

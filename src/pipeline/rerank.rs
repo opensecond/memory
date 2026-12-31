@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use crate::error::MemoryError;
 use crate::pipeline::chunking::extract_focused_passage;
 use crate::pipeline::context::RecallContext;
-use crate::pipeline::persona::PersonaSignal;
 use crate::types::RecallHit;
 
 /// Plug-and-play Stage-2 synchronous reranker operating on fused candidate [`RecallHit`]s.
@@ -467,103 +466,5 @@ impl HttpReranker {
             });
         }
         Ok((out, abstained))
-    }
-
-    /// Semantically reranks a Space's compiled [`PersonaSignal`] entries against `query` in one
-    /// `/v1/rerank` batch so subtle implicit health/preference/background traits with zero lexical
-    /// overlap rise to the top of the `[Compiled Living Persona]` card.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MemoryError::Embedding`] if the endpoint fails or returns invalid JSON.
-    pub async fn rerank_persona_signals(
-        &self,
-        query: &str,
-        signals: &[PersonaSignal],
-        top_k: usize,
-    ) -> Result<Vec<PersonaSignal>, MemoryError> {
-        if signals.is_empty() || query.trim().is_empty() || top_k == 0 {
-            return Ok(Vec::new());
-        }
-        // Deduplicate by excerpt text before sending up to 64 unique traits to the cross-encoder.
-        let mut unique: Vec<PersonaSignal> = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
-        for sig in signals {
-            if seen.insert(sig.excerpt.clone()) {
-                unique.push(sig.clone());
-                if unique.len() >= 64 {
-                    break;
-                }
-            }
-        }
-        if unique.len() <= 1 {
-            return Ok(unique);
-        }
-
-        let documents: Vec<String> = unique
-            .iter()
-            .map(|s| format!("({:?}) {}", s.kind, s.excerpt))
-            .collect();
-        let mut body = json!({
-            "query": query,
-            "documents": documents,
-        });
-        if let Some(model) = &self.model {
-            body["model"] = Value::from(model.as_str());
-        }
-        let mut req = self
-            .client
-            .post(&self.endpoint)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
-        }
-        let response = req
-            .send()
-            .await
-            .map_err(|err| MemoryError::Embedding(format!("persona rerank failed: {err}")))?;
-        if !response.status().is_success() {
-            return Err(MemoryError::Embedding(format!(
-                "persona rerank returned HTTP {}",
-                response.status()
-            )));
-        }
-        let payload: Value = response
-            .json()
-            .await
-            .map_err(|err| MemoryError::Embedding(format!("invalid persona rerank JSON: {err}")))?;
-        let results = payload
-            .get("results")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                MemoryError::Embedding("persona rerank response missing results".to_owned())
-            })?;
-
-        let mut ranked: Vec<(f64, PersonaSignal)> = Vec::with_capacity(unique.len());
-        let mut scores = vec![f64::NEG_INFINITY; unique.len()];
-        for item in results {
-            if let Some(idx) = item
-                .get("index")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                && idx < unique.len()
-                && let Some(sc) = item
-                    .get("relevance_score")
-                    .or_else(|| item.get("score"))
-                    .and_then(Value::as_f64)
-            {
-                scores[idx] = sc;
-            }
-        }
-        for (sig, sc) in unique.into_iter().zip(scores) {
-            ranked.push((sc, sig));
-        }
-        ranked.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
-                .then_with(|| a.1.fact_id.cmp(&b.1.fact_id))
-        });
-        Ok(ranked.into_iter().take(top_k).map(|(_, sig)| sig).collect())
     }
 }

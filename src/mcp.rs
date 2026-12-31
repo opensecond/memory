@@ -169,7 +169,7 @@ impl McpServer {
             "memory_spaces" => self.tool_spaces(),
             "memory_ingest" => self.tool_ingest(args).await,
             "memory_modules" => self.tool_modules(),
-            "memory_consolidate" => self.tool_consolidate(args),
+            "memory_consolidate" => self.tool_consolidate(args).await,
             other => {
                 return jsonrpc_err(id, INVALID_PARAMS, &format!("unknown tool '{other}'"));
             }
@@ -619,6 +619,8 @@ impl McpServer {
             "embeddings_enabled": self.engine.has_embeddings(),
             "reranker_enabled": self.engine.has_http_reranker(),
             "extractor_enabled": self.engine.has_http_extractor(),
+            "memory_model_enabled": self.engine.has_memory_model(),
+            "memory_model": self.engine.memory_model().map(crate::pipeline::HttpMemoryModel::model_name),
             "spaces": spaces,
         }))
         .map_err(|e| e.to_string())
@@ -667,12 +669,14 @@ impl McpServer {
             "embeddings_enabled": self.engine.has_embeddings(),
             "reranker_enabled": self.engine.has_http_reranker(),
             "extractor_enabled": self.engine.has_http_extractor(),
+            "memory_model_enabled": self.engine.has_memory_model(),
+            "memory_model": self.engine.memory_model().map(crate::pipeline::HttpMemoryModel::model_name),
             "manifest": manifest,
         }))
         .map_err(|e| e.to_string())
     }
 
-    fn tool_consolidate(&mut self, args: Value) -> Result<Value, String> {
+    async fn tool_consolidate(&mut self, args: Value) -> Result<Value, String> {
         #[derive(Deserialize)]
         struct Args {
             space: Option<String>,
@@ -693,11 +697,12 @@ impl McpServer {
         }
         let report = self
             .engine
-            .consolidate_space(
+            .consolidate_space_async(
                 parsed.space.as_deref(),
                 parsed.dry_run,
                 parsed.include_rollups,
             )
+            .await
             .map_err(|e| e.to_string())?;
         serde_json::to_value(report).map_err(|e| e.to_string())
     }
