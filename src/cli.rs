@@ -204,7 +204,7 @@ pub enum Commands {
     /// Run local diagnostics (version, resolved DB path, capabilities, and standard CLI exit codes).
     Doctor,
 
-    /// Print the embedded OpenAPI 3.1.0 specification JSON for SDK generation and tooling.
+    /// Print the embedded `OpenAPI` 3.1.0 specification JSON for SDK generation and tooling.
     Schema,
 }
 

@@ -1,5 +1,5 @@
-//! OpenAPI 3.1 contract drift guard verifying `docs/openapi.json` stays valid JSON,
-//! declares OpenAPI 3.1.0, and documents every Wave 1–5 enterprise endpoint wired in `src/transport/`.
+//! `OpenAPI` 3.1 contract drift guard verifying `docs/openapi.json` stays valid JSON,
+//! declares `OpenAPI` 3.1.0, and documents every Wave 1–5 enterprise endpoint wired in `src/transport/`.
 
 use std::fs;
 use std::path::PathBuf;
