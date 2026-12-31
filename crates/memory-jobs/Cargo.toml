@@ -1,0 +1,22 @@
+[package]
+name = "opensecond-memory-jobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Zero-Redis durable background job engine over opensecond-durable: 5 isolated worker pools, HMAC-signed task envelopes, cron schedules, monotonic lease fencing, dead-letter queue, and housekeeping sweeper."
+repository.workspace = true
+
+[dependencies]
+opensecond-durable = { workspace = true }
+opensecond-memory-sdk = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+
+[lints]
+workspace = true

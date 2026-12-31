@@ -3,8 +3,12 @@ members = [
     ".",
     "crates/memory-sdk",
     "crates/memory-kernel",
+    "crates/memory-security",
+    "crates/memory-auth",
+    "crates/memory-jobs",
     "stores/sqlite",
     "stores/postgres",
+    "stores/blobs",
     "plugins/lexical",
     "plugins/vector",
     "plugins/graph",
@@ -16,32 +20,46 @@ resolver = "3"
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 authors = ["aboudzein"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/opensecond/memory"
 
 [workspace.dependencies]
-opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
+opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
+opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
+opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
+opensecond-route = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
+opensecond-rebac = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-capability = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-vault = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-durable = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
+opensecond-runtime-identity = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
 opensecond-memory-sdk = { path = "crates/memory-sdk" }
 opensecond-memory-kernel = { path = "crates/memory-kernel" }
+opensecond-memory-security = { path = "crates/memory-security" }
+opensecond-memory-auth = { path = "crates/memory-auth" }
+opensecond-memory-jobs = { path = "crates/memory-jobs" }
 opensecond-memory-sqlite = { path = "stores/sqlite" }
 opensecond-memory-postgres = { path = "stores/postgres" }
+opensecond-memory-blobs = { path = "stores/blobs" }
 opensecond-memory-plugin-lexical = { path = "plugins/lexical" }
 opensecond-memory-plugin-vector = { path = "plugins/vector" }
 opensecond-memory-plugin-graph = { path = "plugins/graph" }
 opensecond-memory-plugin-rerank = { path = "plugins/rerank" }
 opensecond-memory-plugin-model-4b = { path = "plugins/model-4b" }
 axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+hmac = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rusqlite = { version = "0.39", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring", "json"] }
 subtle = "2"
 thiserror = "2"
@@ -85,8 +103,12 @@ postgres = ["dep:sqlx", "dep:opensecond-memory-postgres"]
 [dependencies]
 opensecond-memory-sdk = { workspace = true }
 opensecond-memory-kernel = { workspace = true }
+opensecond-memory-security = { workspace = true }
+opensecond-memory-auth = { workspace = true }
+opensecond-memory-jobs = { workspace = true }
 opensecond-memory-sqlite = { workspace = true, optional = true }
 opensecond-memory-postgres = { workspace = true, optional = true }
+opensecond-memory-blobs = { workspace = true }
 opensecond-memory-plugin-lexical = { workspace = true }
 opensecond-memory-plugin-vector = { workspace = true }
 opensecond-memory-plugin-graph = { workspace = true }

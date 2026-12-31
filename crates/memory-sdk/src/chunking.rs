@@ -538,18 +538,19 @@ pub fn expand_parent_passage(
     });
     let mut out = String::new();
     let mut used = 0_usize;
-    if has_dialogue_roles && start > 0 && !parent_lines[start].trim_start().starts_with("user:") {
-        if let Some(u_idx) = (0..start)
+    if has_dialogue_roles
+        && start > 0
+        && !parent_lines[start].trim_start().starts_with("user:")
+        && let Some(u_idx) = (0..start)
             .rev()
             .find(|&i| parent_lines[i].trim_start().starts_with("user:"))
-        {
-            let prefix_cap = (max_chars * 35) / 100;
-            if prefix_cap >= 80 {
-                let prefix = take_chars(parent_lines[u_idx], prefix_cap);
-                out.push_str(&prefix);
-                out.push_str("\n[...]\n");
-                used = out.chars().count();
-            }
+    {
+        let prefix_cap = (max_chars * 35) / 100;
+        if prefix_cap >= 80 {
+            let prefix = take_chars(parent_lines[u_idx], prefix_cap);
+            out.push_str(&prefix);
+            out.push_str("\n[...]\n");
+            used = out.chars().count();
         }
     }
 

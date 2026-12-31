@@ -138,6 +138,7 @@ pub fn build_router_with_security(
     };
     Router::new()
         .route("/health", get(health_handler))
+        .route("/api/v1/capabilities", get(capabilities_handler))
         .route(
             "/mcp",
             post(mcp_post_handler)
@@ -353,6 +354,11 @@ fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
     (StatusCode::OK, axum::Json(state.health))
+}
+
+async fn capabilities_handler() -> impl IntoResponse {
+    let caps = opensecond_memory_sdk::DeploymentCapabilities::lite(env!("CARGO_PKG_VERSION"));
+    (StatusCode::OK, axum::Json(caps))
 }
 
 pub(crate) fn check_auth(headers: &HeaderMap, expected: Option<&Arc<String>>) -> bool {

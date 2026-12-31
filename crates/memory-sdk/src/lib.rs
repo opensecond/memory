@@ -6,6 +6,7 @@
 
 pub mod chunking;
 pub mod context;
+pub mod enterprise;
 pub mod error;
 pub mod intent;
 pub mod space;
@@ -16,6 +17,12 @@ pub use context::{
     AbstentionDecision, BoundedVerificationConfig, Candidate, ForgetEvent, IngestEvent, ModuleMode,
     PipelineManifest, PipelineRecallOutcome, PluginDescriptor, RecallContext, RecallGateMode,
     RetrieverOutput, RetrieverStage, ShadowObservation, SignalKind, StoreView, VerificationTrace,
+};
+pub use enterprise::{
+    ApiCapability, ApiKeyScope, AuditEvent, AuditOutcome, BlobBackendKind, BlobRef, BlobStore,
+    ChunkRevision, ChunkType, ClassificationTier, DeploymentCapabilities, DeploymentFeatures,
+    DocumentChunk, DocumentParseStatus, DocumentRecord, EnterpriseStorePort, Principal,
+    SignedAuditReceipt, SourceLocator,
 };
 pub use error::MemoryError;
 pub use space::{AccessPolicy, DEFAULT_SPACE, normalize_space};

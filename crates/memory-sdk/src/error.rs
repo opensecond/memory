@@ -31,6 +31,10 @@ pub enum MemoryError {
         to: String,
     },
 
+    /// Caller is not authorized for the requested resource, capability, or flow.
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+
     /// Caller supplied invalid input parameters.
     #[error("invalid input: {0}")]
     InvalidInput(String),
