@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-vector-qdrant"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional Space-isolated Qdrant external vector index adapter for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

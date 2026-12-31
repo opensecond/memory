@@ -8,6 +8,7 @@
 
 pub use opensecond_memory_auth as auth;
 pub use opensecond_memory_blobs as blobs;
+pub use opensecond_memory_graph_neo4j as graph_neo4j;
 pub use opensecond_memory_jobs as jobs;
 pub use opensecond_memory_kernel::{cognition, mnemonic};
 pub use opensecond_memory_mcp as mcp_endpoints;
@@ -16,7 +17,9 @@ pub use opensecond_memory_plugin_agentic_rag as agentic_rag;
 pub use opensecond_memory_plugin_connector_bridge as connector_bridge;
 pub use opensecond_memory_plugin_data_tables as data_tables;
 pub use opensecond_memory_plugin_doc_ingest as doc_ingest;
+pub use opensecond_memory_plugin_eval_runner as eval_runner;
 pub use opensecond_memory_plugin_faq_qa as faq_qa;
+pub use opensecond_memory_plugin_im_bridge as im_bridge;
 pub use opensecond_memory_plugin_multimodal as multimodal;
 pub use opensecond_memory_plugin_personalization as personalization;
 pub use opensecond_memory_plugin_privacy_redact as privacy_redact;
@@ -31,6 +34,8 @@ pub use opensecond_memory_security as security;
 #[cfg(feature = "sqlite")]
 pub use opensecond_memory_sqlite::schema;
 pub use opensecond_memory_telemetry as telemetry;
+pub use opensecond_memory_vector_opensearch as vector_opensearch;
+pub use opensecond_memory_vector_qdrant as vector_qdrant;
 
 #[cfg(feature = "sqlite")]
 pub mod cli;

@@ -1,0 +1,19 @@
+{
+  "name": "@opensecond/memory-admin",
+  "version": "0.1.0",
+  "description": "Enterprise Admin Console views for opensecond-memory (Organizations, Zanzibar ReBAC, Scoped API Keys, BYOM Model Governance & FinOps, Durable Jobs, Evaluations, and Signed Audit Log), automatically gated by GET /api/v1/capabilities.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

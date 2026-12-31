@@ -116,6 +116,7 @@ export function MemoryWikiBrowser(props: Record<string, unknown>): unknown;
 export function MemoryConnectorList(props: Record<string, unknown>): unknown;
 export function MemorySyncLogsDrawer(props: Record<string, unknown>): unknown;
 export function MemoryEmbedConfigurator(props: Record<string, unknown>): unknown;
+export function MemoryEvalPanel(props: Record<string, unknown>): unknown;
 
 export function useMemoryStore(): MemoryStore;
 export function useMemoryClient(): MemoryClient;

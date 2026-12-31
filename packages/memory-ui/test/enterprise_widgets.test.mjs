@@ -19,6 +19,7 @@ const EXPECTED_ENTERPRISE_WIDGETS = [
   'MemoryConnectorList',
   'MemorySyncLogsDrawer',
   'MemoryEmbedConfigurator',
+  'MemoryEvalPanel',
 ];
 
 test('@opensecond/memory-ui exports all 15 composable enterprise widgets', () => {

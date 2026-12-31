@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-graph-neo4j"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional Space-partitioned external Neo4j Cypher graph store adapter with parameterized queries and live chunk provenance verification for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

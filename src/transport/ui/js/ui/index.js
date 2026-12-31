@@ -41,6 +41,7 @@ export {
   MemoryConnectorList,
   MemorySyncLogsDrawer,
   MemoryEmbedConfigurator,
+  MemoryEvalPanel,
 } from './enterprise_widgets.js';
 export { useRecall } from './components/answers.js';
 export { h, html, render } from '../../vendor/preact-htm.js';

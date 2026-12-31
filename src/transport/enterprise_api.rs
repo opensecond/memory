@@ -24,6 +24,9 @@ use opensecond_memory_plugin_data_tables::{DataTable, TableQuery};
 use opensecond_memory_plugin_doc_ingest::{
     AdaptiveChunker, ChunkingPolicy, IngestPolicy, LocalRustParser,
 };
+use opensecond_memory_plugin_eval_runner::{
+    EvalQuestion, EvalRunStore, SecurityComplianceProbe, score_evaluation,
+};
 use opensecond_memory_plugin_faq_qa::{FaqCatalog, FaqEntry};
 use opensecond_memory_plugin_personalization::PersonalizationEngine;
 use opensecond_memory_plugin_privacy_redact::PrivacyQueue;
@@ -51,6 +54,8 @@ pub struct EnterprisePluginState {
     pub personalization: Arc<PersonalizationEngine>,
     /// Multi-endpoint scoped MCP server registry (`/mcp/:endpoint_id`).
     pub mcp_endpoints: Arc<McpEndpointRegistry>,
+    /// Built-in Space quality & security/unlearning evaluation run store.
+    pub eval_runs: Arc<EvalRunStore>,
 }
 
 /// Returns the Axum sub-router exposing Wave 3 & Wave 4 enterprise knowledge endpoints.
@@ -100,6 +105,10 @@ pub(crate) fn enterprise_routes() -> Router<HttpState> {
             get(mcp_endpoints_list_handler).post(mcp_endpoints_register_handler),
         )
         .route("/mcp/{endpoint_id}", post(scoped_mcp_post_handler))
+        .route(
+            "/api/v1/evaluations",
+            get(eval_list_handler).post(eval_run_handler),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -754,4 +763,59 @@ fn current_unix_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+#[derive(Debug, Deserialize)]
+struct OptionalSpaceQuery {
+    space: Option<String>,
+}
+
+async fn eval_list_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(q): Query<OptionalSpaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let runs = state.enterprise.eval_runs.list(q.space.as_deref());
+    (StatusCode::OK, Json(json!({ "runs": runs }))).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct RunEvalRequest {
+    space: String,
+    #[serde(default = "default_suite_name")]
+    suite_name: String,
+    questions: Vec<EvalQuestion>,
+    #[serde(default)]
+    security: SecurityComplianceProbe,
+    #[serde(default = "default_limit")]
+    top_k: usize,
+}
+
+fn default_suite_name() -> String {
+    "custom".into()
+}
+
+async fn eval_run_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<RunEvalRequest>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let now = current_unix_secs();
+    let run = score_evaluation(
+        format!("eval-{now}"),
+        req.space,
+        req.suite_name,
+        &req.questions,
+        &req.security,
+        req.top_k,
+        now,
+    );
+    state.enterprise.eval_runs.record(run.clone());
+    (StatusCode::OK, Json(json!({ "run": run }))).into_response()
 }

@@ -200,6 +200,12 @@ pub enum Commands {
 
     /// Generate and store embedding vectors for existing active facts saved before `--embed-url` was connected.
     BackfillEmbeddings(BackfillEmbeddingsArgs),
+
+    /// Run local diagnostics (version, resolved DB path, capabilities, and standard CLI exit codes).
+    Doctor,
+
+    /// Print the embedded OpenAPI 3.1.0 specification JSON for SDK generation and tooling.
+    Schema,
 }
 
 /// Arguments for `serve`.
@@ -713,6 +719,26 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
         eprintln!("{}", out.hint);
         return Ok(());
     }
+    if matches!(cli.command, Commands::Schema) {
+        println!("{}", include_str!("../docs/openapi.json"));
+        return Ok(());
+    }
+    if matches!(cli.command, Commands::Doctor) {
+        let resolved_db = cli.db.clone().unwrap_or_else(default_db_path);
+        let caps = opensecond_memory_sdk::DeploymentCapabilities::lite(env!("CARGO_PKG_VERSION"));
+        let report = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "db_path": resolved_db.display().to_string(),
+            "db_exists": resolved_db.exists(),
+            "capabilities": caps,
+            "exit_codes": { "0": "ok", "1": "runtime_or_storage_error", "2": "cli_usage_error" }
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+        return Ok(());
+    }
 
     let db_path = cli.db.unwrap_or_else(default_db_path);
     let policy = AccessPolicy::from_extended_flags(
@@ -787,7 +813,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
     let now = now_unix_secs();
 
     match cli.command {
-        Commands::Setup(_) => unreachable!("handled above"),
+        Commands::Setup(_) | Commands::Doctor | Commands::Schema => unreachable!("handled above"),
         Commands::Mcp => {
             let mut server = McpServer::new(engine);
             serve_stdio(&mut server).await?;

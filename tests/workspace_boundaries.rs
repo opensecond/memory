@@ -163,11 +163,23 @@ fn stores_are_isolated_from_each_other_and_from_plugins() {
         "stores/postgres must NEVER depend on any plugin crate"
     );
 
-    let blob_deps = direct_deps(&workspace_root().join("stores/blobs/Cargo.toml"));
-    assert!(blob_deps.contains("opensecond-memory-sdk"));
-    assert!(!blob_deps.contains("rusqlite"));
-    assert!(!blob_deps.contains("sqlx"));
-    assert!(!blob_deps.contains("opensecond-memory-kernel"));
+    for ext_store in [
+        "stores/blobs/Cargo.toml",
+        "stores/vector-qdrant/Cargo.toml",
+        "stores/vector-opensearch/Cargo.toml",
+        "stores/graph-neo4j/Cargo.toml",
+    ] {
+        let deps = direct_deps(&workspace_root().join(ext_store));
+        assert!(deps.contains("opensecond-memory-sdk"));
+        assert!(!deps.contains("rusqlite"));
+        assert!(!deps.contains("sqlx"));
+        assert!(!deps.contains("opensecond-memory-kernel"));
+        assert!(
+            deps.iter()
+                .all(|d| !d.starts_with("opensecond-memory-plugin-")),
+            "{ext_store} must NEVER depend on any plugin crate"
+        );
+    }
 }
 
 #[test]

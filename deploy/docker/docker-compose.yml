@@ -1,0 +1,65 @@
+services:
+  opensecond-memory:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    ports:
+      - "8742:8742"
+    environment:
+      OPENSECOND_MEMORY_BIND: "0.0.0.0:8742"
+      OPENSECOND_MEMORY_DB: "/data/memory.db"
+      RUST_LOG: "info"
+    volumes:
+      - memory_data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    profiles: ["lite", "enterprise", "full"]
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: opensecond_memory
+      POSTGRES_USER: opensecond
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme-in-prod}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opensecond -d opensecond_memory"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    profiles: ["enterprise", "full"]
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-opensecond}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-changeme-in-prod}
+    volumes:
+      - minio_data:/data
+    profiles: ["enterprise", "full"]
+
+  docreader:
+    build:
+      context: ../../sidecars/docreader
+    ports:
+      - "18998:18998"
+    security_opt:
+      - no-new-privileges:true
+    profiles: ["full"]
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    profiles: ["full"]
+
+volumes:
+  memory_data:
+  pg_data:
+  minio_data:
+  qdrant_data:
