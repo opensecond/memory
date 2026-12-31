@@ -63,6 +63,12 @@ pub struct IntentProfile {
     pub procedural: bool,
     /// Query asks to count, total, list, or combine evidence across multiple sessions/items.
     pub is_aggregation: bool,
+    /// Query asks for chronological event ordering, progression, or whole-history summary.
+    pub is_event_ordering: bool,
+    /// Query verifies prior self-claims or checks for contradictions/conflicts.
+    pub is_contradiction_check: bool,
+    /// Query requires a chained multi-hop relational lookup (`of the ... of the ...`).
+    pub is_multi_hop_chain: bool,
 }
 
 const TRIVIAL_UTTERANCES: &[&str] = &[
@@ -292,6 +298,59 @@ const AGGREGATION_CUES: &[&str] = &[
     "كل ",
 ];
 
+const EVENT_ORDERING_CUES: &[&str] = &[
+    "order in which",
+    "in what order",
+    "walk me through",
+    "chronological",
+    "sequence of",
+    "progressed",
+    "progression",
+    "timeline",
+    "comprehensive summary",
+    "write a summary",
+    "plot and characters",
+    "summary of how",
+    "summary of everything",
+    "thorough summary",
+    "from the first",
+    "over time",
+    "بالترتيب",
+    "بالتسلسل",
+];
+
+const CONTRADICTION_CUES: &[&str] = &[
+    "have i worked",
+    "have i integrated",
+    "have i used",
+    "have i ever",
+    "have i written",
+    "did i ever",
+    "have i mentioned",
+    "contradict",
+    "conflicting",
+    "inconsistent",
+    "did i say i never",
+    "هل سبق",
+    "تعارض",
+];
+
+const MULTI_HOP_CHAIN_CUES: &[&str] = &[
+    "spouse of the",
+    "author of the",
+    "author of ",
+    "capital of the",
+    "birthplace of the",
+    "mother of the",
+    "father of the",
+    "creator of the",
+    "director of the",
+    "country of origin for the",
+    "country of citizenship of the",
+    "portrayed ",
+    "headquarters of the",
+];
+
 /// Classifies `query` across English and Arabic intent dimensions in `O(query.len())` time.
 #[must_use]
 pub fn classify_query_intent(query: &str) -> IntentProfile {
@@ -304,6 +363,9 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
             multihop_or_summary: false,
             procedural: false,
             is_aggregation: false,
+            is_event_ordering: false,
+            is_contradiction_check: false,
+            is_multi_hop_chain: false,
         };
     }
 
@@ -317,6 +379,9 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
             multihop_or_summary: false,
             procedural: false,
             is_aggregation: false,
+            is_event_ordering: false,
+            is_contradiction_check: false,
+            is_multi_hop_chain: false,
         };
     }
 
@@ -335,8 +400,15 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
     let temporal_or_update = has_iso_date || TEMPORAL_UPDATE_CUES.iter().any(|c| lower.contains(c));
     let preference_or_persona = PREFERENCE_PERSONA_CUES.iter().any(|c| lower.contains(c));
     let is_aggregation = AGGREGATION_CUES.iter().any(|c| lower.contains(c));
-    let multihop_or_summary =
-        is_aggregation || MULTIHOP_SUMMARY_CUES.iter().any(|c| lower.contains(c));
+    let is_event_ordering = EVENT_ORDERING_CUES.iter().any(|c| lower.contains(c));
+    let is_contradiction_check = CONTRADICTION_CUES.iter().any(|c| lower.contains(c));
+    let of_the_count = lower.matches(" of the ").count();
+    let is_multi_hop_chain =
+        of_the_count >= 2 || MULTI_HOP_CHAIN_CUES.iter().any(|c| lower.contains(c));
+    let multihop_or_summary = is_aggregation
+        || is_event_ordering
+        || is_multi_hop_chain
+        || MULTIHOP_SUMMARY_CUES.iter().any(|c| lower.contains(c));
     let procedural = PROCEDURAL_CUES.iter().any(|c| lower.contains(c));
 
     let primary = if preference_or_persona {
@@ -358,6 +430,9 @@ pub fn classify_query_intent(query: &str) -> IntentProfile {
         multihop_or_summary,
         procedural,
         is_aggregation,
+        is_event_ordering,
+        is_contradiction_check,
+        is_multi_hop_chain,
     }
 }
 

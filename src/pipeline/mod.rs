@@ -25,10 +25,12 @@ pub mod extractor;
 pub mod fusion;
 pub mod ingest;
 pub mod intent;
+pub mod ledger;
 pub mod multihop;
 pub mod persona;
 pub mod rerank;
 pub mod retrievers;
+pub mod timeline;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -56,6 +58,7 @@ pub use crate::pipeline::ingest::IngestStage;
 pub use crate::pipeline::intent::{
     IntentProfile, QueryIntent, classify_query_intent, decompose_query,
 };
+pub use crate::pipeline::ledger::CategoryLedgerSubsystem;
 pub use crate::pipeline::multihop::{
     IterativeBridgeRetriever, extract_bridge_entities_from_passage,
 };
@@ -66,6 +69,7 @@ pub use crate::pipeline::rerank::{
 pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };
+pub use crate::pipeline::timeline::{BiTemporalTimelineSubsystem, TimelineEntry};
 use crate::types::RecallHit;
 
 const MAX_EXPANSION_SEEDS: usize = 8;
@@ -120,6 +124,7 @@ pub struct MemoryPipeline {
     reranker: Arc<dyn Reranker>,
     abstention_gate: Arc<dyn AbstentionGate>,
     persona_ref: Option<Arc<PersonaSubsystem>>,
+    timeline_ref: Option<Arc<BiTemporalTimelineSubsystem>>,
     modes: BTreeMap<String, ModuleMode>,
 }
 
@@ -145,6 +150,7 @@ impl MemoryPipeline {
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
             persona_ref: None,
+            timeline_ref: None,
             modes: BTreeMap::new(),
         }
     }
@@ -157,12 +163,16 @@ impl MemoryPipeline {
     /// - `EntityGraphSubsystem` (auto-linked entity/anchor graph with ADR 0052 lateral-inhibition multi-hop spreading)
     /// - `PersonaSubsystem` (Living Persona Compiler for preferences, health, habits, and updates)
     /// - `EpisodicSubsystem` (Hierarchical Episodic Consolidation for participants, dates, and decisions)
+    /// - `BiTemporalTimelineSubsystem` (Chronological arc stratification, contradiction-denial surfacing, and latest-seq recency)
+    /// - `CategoryLedgerSubsystem` (Zero-loss additive category-indexed fact ledger for hypernym counting & aggregation)
     /// - Intent-aware `AdaptiveHybridFusion`
     pub fn multi_subsystem() -> Self {
         let bm25 = Arc::new(OkapiBm25Subsystem::default());
         let entity_graph = Arc::new(EntityGraphSubsystem::default());
         let persona = Arc::new(PersonaSubsystem::default());
         let episodic = Arc::new(EpisodicSubsystem::default());
+        let timeline = Arc::new(BiTemporalTimelineSubsystem::default());
+        let ledger = Arc::new(CategoryLedgerSubsystem::default());
         let mut p = Self::default_standard()
             .with_ingest_stage(Arc::clone(&bm25) as Arc<dyn IngestStage>)
             .with_retriever(bm25 as Arc<dyn Retriever>)
@@ -172,8 +182,13 @@ impl MemoryPipeline {
             .with_ingest_stage(Arc::clone(&persona) as Arc<dyn IngestStage>)
             .with_retriever(Arc::clone(&persona) as Arc<dyn Retriever>)
             .with_ingest_stage(Arc::clone(&episodic) as Arc<dyn IngestStage>)
-            .with_retriever(episodic as Arc<dyn Retriever>);
+            .with_retriever(episodic as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&timeline) as Arc<dyn IngestStage>)
+            .with_retriever(Arc::clone(&timeline) as Arc<dyn Retriever>)
+            .with_ingest_stage(Arc::clone(&ledger) as Arc<dyn IngestStage>)
+            .with_retriever(ledger as Arc<dyn Retriever>);
         p.persona_ref = Some(persona);
+        p.timeline_ref = Some(timeline);
         p
     }
 
@@ -193,6 +208,7 @@ impl MemoryPipeline {
             reranker: Arc::new(PassThroughReranker),
             abstention_gate: Arc::new(PassThroughGate),
             persona_ref: None,
+            timeline_ref: None,
             modes: BTreeMap::new(),
         }
     }
@@ -207,6 +223,18 @@ impl MemoryPipeline {
             return Vec::new();
         }
         persona.compiled_profile(space)
+    }
+
+    /// Returns the Space-isolated stratified chronological timeline arc if a
+    /// [`BiTemporalTimelineSubsystem`] is registered and active in this pipeline.
+    pub fn timeline_arc(&self, space: &str, max_entries: usize) -> Vec<TimelineEntry> {
+        let Some(ref timeline) = self.timeline_ref else {
+            return Vec::new();
+        };
+        if self.mode(IngestStage::id(timeline.as_ref())) == ModuleMode::Off {
+            return Vec::new();
+        }
+        timeline.timeline_arc(space, max_entries)
     }
 
     /// Returns the active [`ModuleMode`] for `module_id` (defaults to [`ModuleMode::Active`]).

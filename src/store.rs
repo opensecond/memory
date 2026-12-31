@@ -368,6 +368,21 @@ impl MemoryEngine {
         Ok(self.pipeline.compiled_persona(&space))
     }
 
+    /// Returns the Space-isolated stratified chronological timeline arc (subject to
+    /// [`AccessPolicy`]), populated by [`crate::pipeline::BiTemporalTimelineSubsystem`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] if `space` is not authorized by [`AccessPolicy`].
+    pub fn timeline_arc(
+        &self,
+        space: Option<&str>,
+        max_entries: usize,
+    ) -> Result<Vec<crate::pipeline::TimelineEntry>, MemoryError> {
+        let space = self.policy.resolve_space(space)?;
+        Ok(self.pipeline.timeline_arc(&space, max_entries))
+    }
+
     /// Grounds, revises, persists, and optionally embeds a new memory fact.
     ///
     /// # Errors
