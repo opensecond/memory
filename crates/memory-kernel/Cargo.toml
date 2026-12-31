@@ -1,0 +1,20 @@
+[package]
+name = "opensecond-memory-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin zero-plugin microkernel for opensecond-memory: grounding, AGM belief revision, FSRS-5 concept graph, and trait-based MemoryKernel orchestration."
+
+[dependencies]
+opensecond-ground = { workspace = true }
+opensecond-memory-sdk = { workspace = true }
+opensecond-mnemonic = { workspace = true }
+opensecond-revision = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

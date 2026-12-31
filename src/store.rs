@@ -50,6 +50,16 @@ use crate::types::{
     RetentionReviewReceipt, RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
 };
 
+trait SqliteResultExt<T> {
+    fn db(self) -> Result<T, MemoryError>;
+}
+
+impl<T> SqliteResultExt<T> for Result<T, rusqlite::Error> {
+    fn db(self) -> Result<T, MemoryError> {
+        self.map_err(|e| MemoryError::Storage(e.to_string()))
+    }
+}
+
 /// Most facts one listing returns per Space.
 pub const MAX_LISTED_FACTS: usize = 5_000;
 
@@ -105,7 +115,7 @@ impl MemoryEngine {
         {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(&path)?;
+        let conn = Connection::open(&path).db()?;
         init_connection(&conn)?;
         let embed = embed_cfg.map(EmbedClient::new).transpose()?;
         Ok(Self {
@@ -134,7 +144,7 @@ impl MemoryEngine {
         policy: AccessPolicy,
         embed_cfg: Option<EmbedConfig>,
     ) -> Result<Self, MemoryError> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Connection::open_in_memory().db()?;
         init_connection(&conn)?;
         let embed = embed_cfg.map(EmbedClient::new).transpose()?;
         Ok(Self {
@@ -274,18 +284,21 @@ impl MemoryEngine {
 
     /// Lists all distinct Space names persisted in SQLite.
     pub(crate) fn list_db_spaces(&self) -> Result<Vec<String>, MemoryError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT space FROM spaces
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT space FROM spaces
              UNION
              SELECT DISTINCT space FROM facts
              UNION
              SELECT DISTINCT space FROM concepts
              UNION
              SELECT DISTINCT space FROM lessons",
-        )?;
+            )
+            .db()?;
         let mut db_spaces = Vec::new();
-        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            db_spaces.push(row?);
+        for row in stmt.query_map([], |r| r.get::<_, String>(0)).db()? {
+            db_spaces.push(row.db()?);
         }
         Ok(db_spaces)
     }
@@ -605,15 +618,17 @@ impl MemoryEngine {
         }
 
         if !dry_run {
-            let tx = self.conn.transaction()?;
+            let tx = self.conn.transaction().db()?;
             tx.execute(
                 "DELETE FROM episode_cards WHERE space = ?1",
                 params![resolved],
-            )?;
+            )
+            .db()?;
             tx.execute(
                 "DELETE FROM living_rollups WHERE space = ?1",
                 params![resolved],
-            )?;
+            )
+            .db()?;
 
             for card in &out.episode_cards {
                 #[allow(clippy::cast_possible_wrap)]
@@ -642,7 +657,8 @@ impl MemoryEngine {
                         serde_json::to_string(&card.source_fact_ids)?,
                         card.updated_at,
                     ],
-                )?;
+                )
+                .db()?;
             }
 
             for rollup in &out.living_rollups {
@@ -663,7 +679,8 @@ impl MemoryEngine {
                         rollup.version as i64,
                         rollup.updated_at,
                     ],
-                )?;
+                )
+                .db()?;
             }
 
             let max_updated = out
@@ -689,8 +706,9 @@ impl MemoryEngine {
                     backend,
                     now_secs
                 ],
-            )?;
-            tx.commit()?;
+            )
+            .db()?;
+            tx.commit().db()?;
 
             self.pipeline.load_persisted_consolidation(
                 &resolved,
@@ -738,26 +756,30 @@ impl MemoryEngine {
                 continue;
             }
             if let Some(updated) = scrub_episode_card_for_facts(&card, &dead, now_secs) {
-                self.conn.execute(
-                    "UPDATE episode_cards
+                self.conn
+                    .execute(
+                        "UPDATE episode_cards
                      SET categories_json = ?1, items_json = ?2, denials_json = ?3,
                          source_fact_ids_json = ?4, updated_at = ?5
                      WHERE space = ?6 AND id = ?7",
-                    params![
-                        serde_json::to_string(&updated.categories)?,
-                        serde_json::to_string(&updated.items)?,
-                        serde_json::to_string(&updated.denials)?,
-                        serde_json::to_string(&updated.source_fact_ids)?,
-                        updated.updated_at,
-                        space,
-                        updated.id,
-                    ],
-                )?;
+                        params![
+                            serde_json::to_string(&updated.categories)?,
+                            serde_json::to_string(&updated.items)?,
+                            serde_json::to_string(&updated.denials)?,
+                            serde_json::to_string(&updated.source_fact_ids)?,
+                            updated.updated_at,
+                            space,
+                            updated.id,
+                        ],
+                    )
+                    .db()?;
             } else {
-                self.conn.execute(
-                    "DELETE FROM episode_cards WHERE space = ?1 AND id = ?2",
-                    params![space, card.id],
-                )?;
+                self.conn
+                    .execute(
+                        "DELETE FROM episode_cards WHERE space = ?1 AND id = ?2",
+                        params![space, card.id],
+                    )
+                    .db()?;
             }
         }
 
@@ -773,69 +795,78 @@ impl MemoryEngine {
             }
             if let Some(updated) = scrub_rollup_for_facts(&rollup, &dead, now_secs) {
                 #[allow(clippy::cast_possible_wrap)]
-                self.conn.execute(
-                    "UPDATE living_rollups
+                self.conn
+                    .execute(
+                        "UPDATE living_rollups
                      SET body_md = ?1, item_count = ?2, source_fact_ids_json = ?3,
                          version = ?4, updated_at = ?5
                      WHERE space = ?6 AND kind = ?7 AND rollup_key = ?8",
-                    params![
-                        updated.body_md,
-                        updated.item_count as i64,
-                        serde_json::to_string(&updated.source_fact_ids)?,
-                        updated.version as i64,
-                        updated.updated_at,
-                        space,
-                        updated.kind.as_str(),
-                        updated.rollup_key,
-                    ],
-                )?;
+                        params![
+                            updated.body_md,
+                            updated.item_count as i64,
+                            serde_json::to_string(&updated.source_fact_ids)?,
+                            updated.version as i64,
+                            updated.updated_at,
+                            space,
+                            updated.kind.as_str(),
+                            updated.rollup_key,
+                        ],
+                    )
+                    .db()?;
             } else {
-                self.conn.execute(
-                    "DELETE FROM living_rollups
+                self.conn
+                    .execute(
+                        "DELETE FROM living_rollups
                      WHERE space = ?1 AND kind = ?2 AND rollup_key = ?3",
-                    params![space, rollup.kind.as_str(), rollup.rollup_key],
-                )?;
+                        params![space, rollup.kind.as_str(), rollup.rollup_key],
+                    )
+                    .db()?;
             }
         }
         Ok(())
     }
 
     fn load_episode_cards_raw(&self, space: &str) -> Result<Vec<EpisodeCard>, MemoryError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, space, session_id, seq_start, seq_end, occurred_at, title, summary_md,
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, space, session_id, seq_start, seq_end, occurred_at, title, summary_md,
                     entities_json, categories_json, items_json, denials_json, source_fact_ids_json,
                     updated_at
              FROM episode_cards
              WHERE space = ?1
              ORDER BY seq_start ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![space], |row| {
-            let entities_s: String = row.get(8)?;
-            let cats_s: String = row.get(9)?;
-            let items_s: String = row.get(10)?;
-            let denials_s: String = row.get(11)?;
-            let src_s: String = row.get(12)?;
-            #[allow(clippy::cast_sign_loss)]
-            Ok(EpisodeCard {
-                id: row.get(0)?,
-                space: row.get(1)?,
-                session_id: row.get(2)?,
-                seq_start: row.get::<_, i64>(3)?.max(0) as u64,
-                seq_end: row.get::<_, i64>(4)?.max(0) as u64,
-                occurred_at: row.get(5)?,
-                title: row.get(6)?,
-                summary_md: row.get(7)?,
-                entities: serde_json::from_str(&entities_s).unwrap_or_default(),
-                categories: serde_json::from_str(&cats_s).unwrap_or_default(),
-                items: serde_json::from_str::<Vec<EpisodeItem>>(&items_s).unwrap_or_default(),
-                denials: serde_json::from_str(&denials_s).unwrap_or_default(),
-                source_fact_ids: serde_json::from_str(&src_s).unwrap_or_default(),
-                updated_at: row.get(13)?,
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![space], |row| {
+                let entities_s: String = row.get(8)?;
+                let cats_s: String = row.get(9)?;
+                let items_s: String = row.get(10)?;
+                let denials_s: String = row.get(11)?;
+                let src_s: String = row.get(12)?;
+                #[allow(clippy::cast_sign_loss)]
+                Ok(EpisodeCard {
+                    id: row.get(0)?,
+                    space: row.get(1)?,
+                    session_id: row.get(2)?,
+                    seq_start: row.get::<_, i64>(3)?.max(0) as u64,
+                    seq_end: row.get::<_, i64>(4)?.max(0) as u64,
+                    occurred_at: row.get(5)?,
+                    title: row.get(6)?,
+                    summary_md: row.get(7)?,
+                    entities: serde_json::from_str(&entities_s).unwrap_or_default(),
+                    categories: serde_json::from_str(&cats_s).unwrap_or_default(),
+                    items: serde_json::from_str::<Vec<EpisodeItem>>(&items_s).unwrap_or_default(),
+                    denials: serde_json::from_str(&denials_s).unwrap_or_default(),
+                    source_fact_ids: serde_json::from_str(&src_s).unwrap_or_default(),
+                    updated_at: row.get(13)?,
+                })
             })
-        })?;
+            .db()?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(r?);
+            out.push(r.db()?);
         }
         Ok(out)
     }
@@ -859,7 +890,7 @@ impl MemoryEngine {
              WHERE space = ?1
              ORDER BY kind ASC, item_count DESC, rollup_key ASC"
         };
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql).db()?;
         let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Option<LivingRollup>> {
             let kind_s: String = row.get(1)?;
             let Ok(parsed_kind) = kind_s.parse::<RollupKind>() else {
@@ -880,14 +911,14 @@ impl MemoryEngine {
             }))
         };
         if let Some(k) = kind {
-            for r in stmt.query_map(params![space, k.as_str()], map_row)? {
-                if let Some(rollup) = r? {
+            for r in stmt.query_map(params![space, k.as_str()], map_row).db()? {
+                if let Some(rollup) = r.db()? {
                     out.push(rollup);
                 }
             }
         } else {
-            for r in stmt.query_map(params![space], map_row)? {
-                if let Some(rollup) = r? {
+            for r in stmt.query_map(params![space], map_row).db()? {
+                if let Some(rollup) = r.db()? {
                     out.push(rollup);
                 }
             }
@@ -917,7 +948,7 @@ impl MemoryEngine {
                 },
             )
             .optional()
-            .map_err(Into::into)
+            .db()
     }
 
     /// Grounds, revises, persists, and optionally embeds a new memory fact.
@@ -1029,18 +1060,33 @@ impl MemoryEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map_or_else(|| short_title(&value), str::to_owned);
-        let subject = req
+        let explicit_subject = req
             .subject
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| title.clone(), str::to_owned);
-        let raw_attr = req
+            .filter(|s| !s.is_empty());
+        let explicit_attr = req
             .attribute
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("fact_value");
+            .filter(|s| !s.is_empty());
+        let subject = explicit_subject.map_or_else(|| title.clone(), str::to_owned);
+        let raw_attr_owned = if let Some(attr) = explicit_attr {
+            attr.to_owned()
+        } else if explicit_subject.is_none() {
+            // Free-form note without an explicit `(subject, attribute)` slot: assign a
+            // deterministic content-hashed slot so distinct notes sharing a prefix or script
+            // never overwrite each other, while identical repeats still reinforce cleanly.
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in value.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            format!("note_{h:016x}")
+        } else {
+            "fact_value".to_owned()
+        };
+        let raw_attr = raw_attr_owned.as_str();
         let category = req
             .category
             .as_deref()
@@ -1115,15 +1161,17 @@ impl MemoryEngine {
             if req.pinned && !existing.pinned {
                 existing.pinned = true;
             }
-            self.conn.execute(
-                "UPDATE facts SET updated_at = ?1, pinned = ?2 WHERE id = ?3 AND space = ?4",
-                params![
-                    now_secs,
-                    i64::from(existing.pinned),
-                    existing.id,
-                    existing.space
-                ],
-            )?;
+            self.conn
+                .execute(
+                    "UPDATE facts SET updated_at = ?1, pinned = ?2 WHERE id = ?3 AND space = ?4",
+                    params![
+                        now_secs,
+                        i64::from(existing.pinned),
+                        existing.id,
+                        existing.space
+                    ],
+                )
+                .db()?;
             let (r, stab) = self.reinforce_item_internal(
                 &space,
                 &existing.id,
@@ -1180,8 +1228,9 @@ impl MemoryEngine {
         };
 
         let tags_json = serde_json::to_string(&fact.tags)?;
-        self.conn.execute(
-            "INSERT INTO facts (
+        self.conn
+            .execute(
+                "INSERT INTO facts (
                 id, space, subject, attribute, value, title, category, authority, source,
                 evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
                 valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
@@ -1190,38 +1239,41 @@ impl MemoryEngine {
                 ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                 ?17, ?18, ?19, ?20, ?21, ?22
              )",
-            params![
-                fact.id,
-                fact.space,
-                fact.subject,
-                fact.attribute,
-                fact.value,
-                fact.title,
-                fact.category,
-                fact.authority.as_str(),
-                fact.source,
-                fact.evidence,
-                fact.slot_key,
-                fact.entity_id,
-                fact.claim_id,
-                fact.status.as_str(),
-                fact.superseded_by,
-                i64::from(fact.pinned),
-                fact.valid_from,
-                fact.valid_until,
-                fact.created_at,
-                fact.updated_at,
-                fact.last_recalled_at,
-                tags_json,
-            ],
-        )?;
+                params![
+                    fact.id,
+                    fact.space,
+                    fact.subject,
+                    fact.attribute,
+                    fact.value,
+                    fact.title,
+                    fact.category,
+                    fact.authority.as_str(),
+                    fact.source,
+                    fact.evidence,
+                    fact.slot_key,
+                    fact.entity_id,
+                    fact.claim_id,
+                    fact.status.as_str(),
+                    fact.superseded_by,
+                    i64::from(fact.pinned),
+                    fact.valid_from,
+                    fact.valid_until,
+                    fact.created_at,
+                    fact.updated_at,
+                    fact.last_recalled_at,
+                    tags_json,
+                ],
+            )
+            .db()?;
 
         for old_id in &belief.superseded_fact_ids {
-            self.conn.execute(
-                "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+            self.conn
+                .execute(
+                    "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
                  WHERE space = ?3 AND id = ?4",
-                params![fact.id, now_secs, space, old_id],
-            )?;
+                    params![fact.id, now_secs, space, old_id],
+                )
+                .db()?;
             self.delete_fts_row(&space, old_id)?;
         }
         if !belief.superseded_fact_ids.is_empty() {
@@ -1233,11 +1285,13 @@ impl MemoryEngine {
             self.scrub_consolidation_for_facts(&space, &dead_refs, now_secs)?;
         }
         for peer_id in &belief.contested_fact_ids {
-            self.conn.execute(
-                "UPDATE facts SET status = 'contested', updated_at = ?1
+            self.conn
+                .execute(
+                    "UPDATE facts SET status = 'contested', updated_at = ?1
                  WHERE space = ?2 AND id = ?3",
-                params![now_secs, space, peer_id],
-            )?;
+                    params![now_secs, space, peer_id],
+                )
+                .db()?;
         }
 
         if matches!(fact.status, FactStatus::Active | FactStatus::Contested) {
@@ -1544,10 +1598,12 @@ impl MemoryEngine {
                     "recall",
                     now_secs,
                 )?;
-                self.conn.execute(
-                    "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
-                    params![now_secs, hit.fact.space, hit.fact.id],
-                )?;
+                self.conn
+                    .execute(
+                        "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
+                        params![now_secs, hit.fact.space, hit.fact.id],
+                    )
+                    .db()?;
                 hit.fact.last_recalled_at = Some(now_secs);
                 hit.retrievability = new_r;
                 reinforced = true;
@@ -1625,10 +1681,12 @@ impl MemoryEngine {
                         "recall",
                         now_secs,
                     )?;
-                    self.conn.execute(
-                        "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
-                        params![now_secs, space, hit.fact.id],
-                    )?;
+                    self.conn
+                        .execute(
+                            "UPDATE facts SET last_recalled_at = ?1 WHERE space = ?2 AND id = ?3",
+                            params![now_secs, space, hit.fact.id],
+                        )
+                        .db()?;
                     hit.fact.last_recalled_at = Some(now_secs);
                     hit.retrievability = new_r;
                     reinforced = true;
@@ -1686,31 +1744,37 @@ impl MemoryEngine {
         self.conn.execute(
             "UPDATE facts SET status = 'retracted', updated_at = ?1 WHERE space = ?2 AND id = ?3",
             params![now_secs, space, fact_id],
-        )?;
+        ).db()?;
         self.delete_fts_row(&space, fact_id)?;
-        self.conn.execute(
-            "DELETE FROM fact_embeddings WHERE space = ?1 AND fact_id = ?2",
-            params![space, fact_id],
-        )?;
+        self.conn
+            .execute(
+                "DELETE FROM fact_embeddings WHERE space = ?1 AND fact_id = ?2",
+                params![space, fact_id],
+            )
+            .db()?;
         self.conn.execute(
             "DELETE FROM concept_edges WHERE space = ?1 AND (from_concept_id = ?2 OR to_concept_id = ?2)",
             params![space, fact_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM concepts WHERE space = ?1 AND (concept_id = ?2 OR fact_id = ?2)",
-            params![space, fact_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM retention_states WHERE space = ?1 AND item_id = ?2",
-            params![space, fact_id],
-        )?;
+        ).db()?;
+        self.conn
+            .execute(
+                "DELETE FROM concepts WHERE space = ?1 AND (concept_id = ?2 OR fact_id = ?2)",
+                params![space, fact_id],
+            )
+            .db()?;
+        self.conn
+            .execute(
+                "DELETE FROM retention_states WHERE space = ?1 AND item_id = ?2",
+                params![space, fact_id],
+            )
+            .db()?;
         self.scrub_consolidation_for_facts(&space, &[fact_id], now_secs)?;
 
         for peer_id in &restored_fact_ids {
             self.conn.execute(
                 "UPDATE facts SET status = 'active', updated_at = ?1 WHERE space = ?2 AND id = ?3",
                 params![now_secs, space, peer_id],
-            )?;
+            ).db()?;
             if let Some(peer) = self.get_fact_raw(&space, peer_id)? {
                 self.upsert_fts_row(&peer)?;
             }
@@ -1927,8 +1991,9 @@ impl MemoryEngine {
 
         let topics_json = serde_json::to_string(&req.topics)?;
         let sources_json = serde_json::to_string(&vec![format!("concept:{cid}")])?;
-        self.conn.execute(
-            "INSERT INTO concepts (
+        self.conn
+            .execute(
+                "INSERT INTO concepts (
                 space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
                 topics_json, sources_json, created_at, updated_at
              ) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
@@ -1939,18 +2004,19 @@ impl MemoryEngine {
                 where_it_breaks = excluded.where_it_breaks,
                 topics_json = excluded.topics_json,
                 updated_at = excluded.updated_at",
-            params![
-                space,
-                cid,
-                req.title.trim(),
-                req.intuition.trim(),
-                req.formal_anchor,
-                req.where_it_breaks,
-                topics_json,
-                sources_json,
-                now_secs
-            ],
-        )?;
+                params![
+                    space,
+                    cid,
+                    req.title.trim(),
+                    req.intuition.trim(),
+                    req.formal_anchor,
+                    req.where_it_breaks,
+                    topics_json,
+                    sources_json,
+                    now_secs
+                ],
+            )
+            .db()?;
         let _ = self.ensure_initial_retention(&space, cid, req.title.trim(), false, now_secs)?;
         let view = self.graph_inspect_at(Some(&space), Some(cid), 1, now_secs)?;
         view.nodes
@@ -2043,11 +2109,14 @@ impl MemoryEngine {
     ) -> Result<bool, MemoryError> {
         let space = self.policy.resolve_write_space(space_opt)?;
         let kind_label = link_kind_str(parse_link_kind(kind)?);
-        let changed = self.conn.execute(
-            "DELETE FROM concept_edges
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM concept_edges
              WHERE space = ?1 AND from_concept_id = ?2 AND to_concept_id = ?3 AND link_kind = ?4",
-            params![space, from.trim(), to.trim(), kind_label],
-        )?;
+                params![space, from.trim(), to.trim(), kind_label],
+            )
+            .db()?;
         Ok(changed > 0)
     }
 
@@ -2086,7 +2155,7 @@ impl MemoryEngine {
             "INSERT INTO lessons (space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, NULL)",
             params![space, rule, req.said, req.wrong, status.as_str(), source, now_secs, promoted_at],
-        )?;
+        ).db()?;
         let lesson_id = self.conn.last_insert_rowid();
         self.get_lesson(&space, lesson_id)
     }
@@ -2130,15 +2199,15 @@ impl MemoryEngine {
             }
         };
 
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql).db()?;
         let rows = if let Some(st) = bind_status {
-            stmt.query_map(params![space, st], row_to_lesson)?
+            stmt.query_map(params![space, st], row_to_lesson).db()?
         } else {
-            stmt.query_map(params![space], row_to_lesson)?
+            stmt.query_map(params![space], row_to_lesson).db()?
         };
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            out.push(row.db()?);
         }
         Ok(out)
     }
@@ -2164,13 +2233,13 @@ impl MemoryEngine {
                 "UPDATE lessons SET rule = ?1, status = 'standing', promoted_at = ?2, dropped_at = NULL, updated_at = ?2
                  WHERE space = ?3 AND lesson_id = ?4",
                 params![rule, now_secs, space, lesson_id],
-            )?;
+            ).db()?;
         } else {
             self.conn.execute(
                 "UPDATE lessons SET status = 'standing', promoted_at = ?1, dropped_at = NULL, updated_at = ?1
                  WHERE space = ?2 AND lesson_id = ?3",
                 params![now_secs, space, lesson_id],
-            )?;
+            ).db()?;
         }
         self.get_lesson(&space, lesson_id)
     }
@@ -2190,11 +2259,13 @@ impl MemoryEngine {
         let existing_space = self.lesson_space(lesson_id)?;
         self.policy.assert_same_space(&space, &existing_space)?;
 
-        self.conn.execute(
-            "UPDATE lessons SET status = 'dropped', dropped_at = ?1, updated_at = ?1
+        self.conn
+            .execute(
+                "UPDATE lessons SET status = 'dropped', dropped_at = ?1, updated_at = ?1
              WHERE space = ?2 AND lesson_id = ?3",
-            params![now_secs, space, lesson_id],
-        )?;
+                params![now_secs, space, lesson_id],
+            )
+            .db()?;
         self.get_lesson(&space, lesson_id)
     }
 
@@ -2204,37 +2275,46 @@ impl MemoryEngine {
     ///
     /// Returns [`MemoryError::Storage`] on SQLite query failure.
     pub fn list_spaces_at(&self, now_secs: i64) -> Result<Vec<SpaceSummary>, MemoryError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT space FROM spaces
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT space FROM spaces
              UNION
              SELECT DISTINCT space FROM facts
              UNION
              SELECT DISTINCT space FROM concepts
              UNION
              SELECT DISTINCT space FROM lessons",
-        )?;
+            )
+            .db()?;
         let mut db_spaces = Vec::new();
-        for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            db_spaces.push(row?);
+        for row in stmt.query_map([], |r| r.get::<_, String>(0)).db()? {
+            db_spaces.push(row.db()?);
         }
         let visible = self.policy.filter_visible_spaces(db_spaces);
         let mut summaries = Vec::with_capacity(visible.len());
         for sp in visible {
-            let active_facts: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = 'active'",
-                [&sp],
-                |r| r.get(0),
-            )?;
-            let concepts: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM concepts WHERE space = ?1",
-                [&sp],
-                |r| r.get(0),
-            )?;
+            let active_facts: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = 'active'",
+                    [&sp],
+                    |r| r.get(0),
+                )
+                .db()?;
+            let concepts: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM concepts WHERE space = ?1",
+                    [&sp],
+                    |r| r.get(0),
+                )
+                .db()?;
             let active_lessons: i64 = self.conn.query_row(
                 "SELECT COUNT(*) FROM lessons WHERE space = ?1 AND status IN ('trial', 'standing')",
                 [&sp],
                 |r| r.get(0),
-            )?;
+            ).db()?;
             let open_conflicts = self.open_conflicts_for_space(&sp)?.len();
             let retention_states = self.load_retention_states(&sp)?;
             let due_items = retention_states
@@ -2276,16 +2356,22 @@ impl MemoryEngine {
         let retracted_facts = self.count_facts(&space, "retracted")?;
         let held_facts = self.count_facts(&space, "held")?;
 
-        let concepts_count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM concepts WHERE space = ?1",
-            [&space],
-            |r| r.get(0),
-        )?;
-        let edges_count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM concept_edges WHERE space = ?1",
-            [&space],
-            |r| r.get(0),
-        )?;
+        let concepts_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM concepts WHERE space = ?1",
+                [&space],
+                |r| r.get(0),
+            )
+            .db()?;
+        let edges_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM concept_edges WHERE space = ?1",
+                [&space],
+                |r| r.get(0),
+            )
+            .db()?;
         let standing_lessons = self.count_lessons(&space, "standing")?;
         let trial_lessons = self.count_lessons(&space, "trial")?;
         let dropped_lessons = self.count_lessons(&space, "dropped")?;
@@ -2413,47 +2499,51 @@ impl MemoryEngine {
         } else {
             row.lapses
         };
-        self.conn.execute(
-            "UPDATE retention_states SET
+        self.conn
+            .execute(
+                "UPDATE retention_states SET
                 difficulty = ?1, stability = ?2, last_retrievability = ?3,
                 last_review_at = ?4, next_due_at = ?5, review_count = ?6,
                 lapses = ?7, last_outcome = ?8, updated_at = ?4
              WHERE space = ?9 AND item_id = ?10",
-            params![
-                fsrs_out.state.difficulty,
-                fsrs_out.state.stability,
-                fsrs_out.retrievability_before,
-                now_secs,
-                next_due,
-                review_count,
-                lapses,
-                label,
-                space,
-                item_id.trim(),
-            ],
-        )?;
+                params![
+                    fsrs_out.state.difficulty,
+                    fsrs_out.state.stability,
+                    fsrs_out.retrievability_before,
+                    now_secs,
+                    next_due,
+                    review_count,
+                    lapses,
+                    label,
+                    space,
+                    item_id.trim(),
+                ],
+            )
+            .db()?;
         let review_id = format!("rrev-{now_secs}-{review_count}-{}", item_id.trim());
-        self.conn.execute(
-            "INSERT INTO retention_reviews (
+        self.conn
+            .execute(
+                "INSERT INTO retention_reviews (
                 review_id, space, item_id, outcome, rating, elapsed_days,
                 retrievability_before, difficulty_after, stability_after,
                 scheduled_interval_days, note, reviewed_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                review_id,
-                space,
-                item_id.trim(),
-                label,
-                rating.to_string(),
-                elapsed_days,
-                fsrs_out.retrievability_before,
-                fsrs_out.state.difficulty,
-                fsrs_out.state.stability,
-                fsrs_out.next_interval_days,
-                note,
-                now_secs,
-            ],
-        )?;
+                params![
+                    review_id,
+                    space,
+                    item_id.trim(),
+                    label,
+                    rating.to_string(),
+                    elapsed_days,
+                    fsrs_out.retrievability_before,
+                    fsrs_out.state.difficulty,
+                    fsrs_out.state.stability,
+                    fsrs_out.next_interval_days,
+                    note,
+                    now_secs,
+                ],
+            )
+            .db()?;
         let updated_state = make_concept_state(
             &space,
             item_id.trim(),
@@ -2505,30 +2595,42 @@ impl MemoryEngine {
         let limit_i64 = i64::try_from(limit.clamp(1, 200)).unwrap_or(50);
         let mut out = Vec::new();
         if let Some(fid) = fact_id.map(str::trim).filter(|s| !s.is_empty()) {
-            let mut stmt = self.conn.prepare(
-                "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
                         source, evidence, superseded_fact_ids_json, incumbent_fact_id,
                         conflict_id, reason, at_secs
                  FROM revision_history
                  WHERE space = ?1 AND fact_id = ?2
                  ORDER BY at_secs DESC, receipt_id DESC
                  LIMIT ?3",
-            )?;
-            for row in stmt.query_map(params![space, fid, limit_i64], row_to_history)? {
-                out.push(row?);
+                )
+                .db()?;
+            for row in stmt
+                .query_map(params![space, fid, limit_i64], row_to_history)
+                .db()?
+            {
+                out.push(row.db()?);
             }
         } else {
-            let mut stmt = self.conn.prepare(
-                "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
                         source, evidence, superseded_fact_ids_json, incumbent_fact_id,
                         conflict_id, reason, at_secs
                  FROM revision_history
                  WHERE space = ?1
                  ORDER BY at_secs DESC, receipt_id DESC
                  LIMIT ?2",
-            )?;
-            for row in stmt.query_map(params![space, limit_i64], row_to_history)? {
-                out.push(row?);
+                )
+                .db()?;
+            for row in stmt
+                .query_map(params![space, limit_i64], row_to_history)
+                .db()?
+            {
+                out.push(row.db()?);
             }
         }
         Ok(out)
@@ -2570,17 +2672,19 @@ impl MemoryEngine {
             self.conn.execute(
                 "UPDATE facts SET status = 'active', updated_at = ?1 WHERE space = ?2 AND id = ?3",
                 params![now_secs, space, winner],
-            )?;
+            ).db()?;
             if let Some(fact) = self.get_fact_raw(&space, winner)? {
                 self.upsert_fts_row(&fact)?;
             }
         }
         for loser in &loser_fids {
-            self.conn.execute(
-                "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+            self.conn
+                .execute(
+                    "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
                  WHERE space = ?3 AND id = ?4",
-                params![winner_fid, now_secs, space, loser],
-            )?;
+                    params![winner_fid, now_secs, space, loser],
+                )
+                .db()?;
             self.delete_fts_row(&space, loser)?;
         }
         let losers: Vec<&str> = loser_fids.iter().map(String::as_str).collect();
@@ -2605,10 +2709,12 @@ impl MemoryEngine {
     // ---- internal helpers ----
 
     fn ensure_space_row(&self, space: &str, now_secs: i64) -> Result<(), MemoryError> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO spaces (space, created_at) VALUES (?1, ?2)",
-            params![space, now_secs],
-        )?;
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO spaces (space, created_at) VALUES (?1, ?2)",
+                params![space, now_secs],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -2633,7 +2739,8 @@ impl MemoryEngine {
                 [&candidate],
                 |_| Ok(()),
             )
-            .optional()?
+            .optional()
+            .db()?
             .is_some()
         {
             candidate = format!("{base}-{suffix}");
@@ -2687,7 +2794,8 @@ impl MemoryEngine {
                 [space],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .optional()?;
+            .optional()
+            .db()?;
         match row {
             Some((ground_json, revision_json, claim_to_fact_json, seq)) => {
                 SpaceCognition::from_snapshot(
@@ -2728,62 +2836,68 @@ impl MemoryEngine {
                 i64::try_from(snap.seq).unwrap_or(i64::MAX),
                 now_secs
             ],
-        )?;
+        ).db()?;
         Ok(())
     }
 
     fn insert_revision_history(&self, entry: &RevisionHistoryEntry) -> Result<(), MemoryError> {
         let superseded_json = serde_json::to_string(&entry.superseded_fact_ids)?;
-        self.conn.execute(
-            "INSERT INTO revision_history (
+        self.conn
+            .execute(
+                "INSERT INTO revision_history (
                 receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
                 source, evidence, superseded_fact_ids_json, incumbent_fact_id,
                 conflict_id, reason, at_secs
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![
-                entry.receipt_id,
-                entry.space,
-                entry.fact_id,
-                entry.claim_id,
-                entry.slot_key,
-                entry.outcome,
-                entry.authority,
-                entry.source,
-                entry.evidence,
-                superseded_json,
-                entry.incumbent_fact_id,
-                entry.conflict_id,
-                entry.reason,
-                entry.at_secs,
-            ],
-        )?;
+                params![
+                    entry.receipt_id,
+                    entry.space,
+                    entry.fact_id,
+                    entry.claim_id,
+                    entry.slot_key,
+                    entry.outcome,
+                    entry.authority,
+                    entry.source,
+                    entry.evidence,
+                    superseded_json,
+                    entry.incumbent_fact_id,
+                    entry.conflict_id,
+                    entry.reason,
+                    entry.at_secs,
+                ],
+            )
+            .db()?;
         Ok(())
     }
 
     fn upsert_fts_row(&self, fact: &FactRecord) -> Result<(), MemoryError> {
         self.delete_fts_row(&fact.space, &fact.id)?;
         let tags_text = fact.tags.join(" ");
-        self.conn.execute(
-            "INSERT INTO facts_fts (fact_id, space, title, subject, attribute, value, tags)
+        self.conn
+            .execute(
+                "INSERT INTO facts_fts (fact_id, space, title, subject, attribute, value, tags)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                fact.id,
-                fact.space,
-                fact.title,
-                fact.subject,
-                fact.attribute,
-                fact.value,
-                tags_text
-            ],
-        )?;
+                params![
+                    fact.id,
+                    fact.space,
+                    fact.title,
+                    fact.subject,
+                    fact.attribute,
+                    fact.value,
+                    tags_text
+                ],
+            )
+            .db()?;
         Ok(())
     }
 
     fn delete_fts_row(&self, space: &str, fact_id: &str) -> Result<(), MemoryError> {
-        self.conn.execute(
-            "DELETE FROM facts_fts WHERE space = ?1 AND fact_id = ?2",
-            params![space, fact_id],
-        )?;
+        self.conn
+            .execute(
+                "DELETE FROM facts_fts WHERE space = ?1 AND fact_id = ?2",
+                params![space, fact_id],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -2817,16 +2931,18 @@ impl MemoryEngine {
     ) -> Result<(), MemoryError> {
         let blob = encode_vector(vec);
         let dims = i64::try_from(vec.len()).unwrap_or(0);
-        self.conn.execute(
-            "INSERT INTO fact_embeddings (fact_id, space, model, dims, vector_blob, updated_at)
+        self.conn
+            .execute(
+                "INSERT INTO fact_embeddings (fact_id, space, model, dims, vector_blob, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(fact_id) DO UPDATE SET
                 model = excluded.model,
                 dims = excluded.dims,
                 vector_blob = excluded.vector_blob,
                 updated_at = excluded.updated_at",
-            params![fact_id, space, model, dims, blob, now_secs],
-        )?;
+                params![fact_id, space, model, dims, blob, now_secs],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -2837,12 +2953,16 @@ impl MemoryEngine {
     ) -> Result<BTreeMap<String, f64>, MemoryError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")?;
+            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")
+            .db()?;
         let mut out = BTreeMap::new();
-        for row in stmt.query_map([space], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })? {
-            let (fact_id, blob) = row?;
+        for row in stmt
+            .query_map([space], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .db()?
+        {
+            let (fact_id, blob) = row.db()?;
             if let Some(vec) = decode_vector(&blob) {
                 let sim = cosine_similarity(query_vec, &vec);
                 out.insert(fact_id, sim);
@@ -2903,9 +3023,12 @@ impl MemoryEngine {
                  )
                  LIMIT 50"
             };
-            let mut stmt = self.conn.prepare(sql)?;
-            for row in stmt.query_map(params![space, pat], |r| r.get::<_, String>(0))? {
-                let id = row?;
+            let mut stmt = self.conn.prepare(sql).db()?;
+            for row in stmt
+                .query_map(params![space, pat], |r| r.get::<_, String>(0))
+                .db()?
+            {
+                let id = row.db()?;
                 out.entry(id).or_insert(0.35);
             }
         }
@@ -2913,18 +3036,21 @@ impl MemoryEngine {
     }
 
     fn run_fts_query(&self, expr: &str, space: &str) -> Result<Vec<(String, f64)>, MemoryError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT fact_id, bm25(facts_fts, 0.0, 0.0, 1.4, 1.2, 0.5, 1.0, 1.2) AS rank
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT fact_id, bm25(facts_fts, 0.0, 0.0, 1.4, 1.2, 0.5, 1.0, 1.2) AS rank
              FROM facts_fts
              WHERE facts_fts MATCH ?1 AND space = ?2
              ORDER BY rank ASC
              LIMIT 100",
-        )?;
-        let mut rows = stmt.query(params![expr, space])?;
+            )
+            .db()?;
+        let mut rows = stmt.query(params![expr, space]).db()?;
         let mut hits = Vec::new();
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let bm25_val: f64 = row.get(1)?;
+        while let Some(row) = rows.next().db()? {
+            let id: String = row.get(0).db()?;
+            let bm25_val: f64 = row.get(1).db()?;
             // SQLite bm25() returns smaller/more-negative numbers for stronger matches.
             let mag = if bm25_val < 0.0 {
                 (-bm25_val).max(0.0)
@@ -2949,10 +3075,13 @@ impl MemoryEngine {
             "SELECT id FROM facts WHERE space = ?1 AND status IN ('active', 'contested')
              ORDER BY pinned DESC, updated_at DESC, id ASC LIMIT ?2"
         };
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare(sql).db()?;
         let mut ids = Vec::new();
-        for row in stmt.query_map(params![space, lim], |r| r.get::<_, String>(0))? {
-            ids.push(row?);
+        for row in stmt
+            .query_map(params![space, lim], |r| r.get::<_, String>(0))
+            .db()?
+        {
+            ids.push(row.db()?);
         }
         Ok(ids)
     }
@@ -2961,8 +3090,9 @@ impl MemoryEngine {
         let topics_json = serde_json::to_string(&vec![fact.category.clone()])?;
         let sources_json =
             serde_json::to_string(&vec![format!("fact:{}", fact.id), fact.source.clone()])?;
-        self.conn.execute(
-            "INSERT INTO concepts (
+        self.conn
+            .execute(
+                "INSERT INTO concepts (
                 space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
                 topics_json, sources_json, created_at, updated_at
              ) VALUES (?1, ?2, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?8)
@@ -2974,17 +3104,18 @@ impl MemoryEngine {
                 topics_json = excluded.topics_json,
                 sources_json = excluded.sources_json,
                 updated_at = excluded.updated_at",
-            params![
-                fact.space,
-                fact.id,
-                fact.title,
-                fact.value,
-                fact.slot_key,
-                topics_json,
-                sources_json,
-                now_secs
-            ],
-        )?;
+                params![
+                    fact.space,
+                    fact.id,
+                    fact.title,
+                    fact.value,
+                    fact.slot_key,
+                    topics_json,
+                    sources_json,
+                    now_secs
+                ],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -2996,7 +3127,8 @@ impl MemoryEngine {
                 params![concept_id, space],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+            .db()?;
         if let Some(other) = foreign {
             self.policy.assert_same_space(space, &other)?;
         }
@@ -3011,7 +3143,8 @@ impl MemoryEngine {
                 params![space, concept_id],
                 |_| Ok(()),
             )
-            .optional()?
+            .optional()
+            .db()?
             .is_some())
     }
 
@@ -3026,13 +3159,15 @@ impl MemoryEngine {
             return Ok(());
         }
         let sources_json = serde_json::to_string(&vec![format!("concept:{concept_id}")])?;
-        self.conn.execute(
-            "INSERT INTO concepts (
+        self.conn
+            .execute(
+                "INSERT INTO concepts (
                 space, concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
                 topics_json, sources_json, created_at, updated_at
              ) VALUES (?1, ?2, NULL, ?3, ?3, NULL, NULL, '[]', ?4, ?5, ?5)",
-            params![space, concept_id, title, sources_json, now_secs],
-        )?;
+                params![space, concept_id, title, sources_json, now_secs],
+            )
+            .db()?;
         let _ = self.ensure_initial_retention(space, concept_id, title, false, now_secs)?;
         Ok(())
     }
@@ -3057,7 +3192,7 @@ impl MemoryEngine {
                 rationale = excluded.rationale,
                 updated_at = excluded.updated_at",
             params![space, from, to, kind, weight, rationale, now_secs],
-        )?;
+        ).db()?;
         Ok(())
     }
 
@@ -3070,18 +3205,22 @@ impl MemoryEngine {
         now_secs: i64,
     ) -> Result<(), MemoryError> {
         for column in ["from_concept_id", "to_concept_id"] {
-            self.conn.execute(
-                &format!(
-                    "UPDATE OR REPLACE concept_edges SET {column} = ?1, updated_at = ?2
+            self.conn
+                .execute(
+                    &format!(
+                        "UPDATE OR REPLACE concept_edges SET {column} = ?1, updated_at = ?2
                      WHERE space = ?3 AND {column} = ?4"
-                ),
-                params![to_id, now_secs, space, from_id],
-            )?;
+                    ),
+                    params![to_id, now_secs, space, from_id],
+                )
+                .db()?;
         }
-        self.conn.execute(
-            "DELETE FROM concept_edges WHERE space = ?1 AND from_concept_id = to_concept_id",
-            params![space],
-        )?;
+        self.conn
+            .execute(
+                "DELETE FROM concept_edges WHERE space = ?1 AND from_concept_id = to_concept_id",
+                params![space],
+            )
+            .db()?;
         Ok(())
     }
 
@@ -3113,22 +3252,24 @@ impl MemoryEngine {
             #[allow(clippy::cast_possible_truncation)]
             ((out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
         );
-        self.conn.execute(
-            "INSERT INTO retention_states (
+        self.conn
+            .execute(
+                "INSERT INTO retention_states (
                 space, item_id, title, difficulty, stability, last_retrievability,
                 last_review_at, next_due_at, review_count, lapses, last_outcome, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, 1.0, ?6, ?7, 1, 0, ?8, ?6)",
-            params![
-                space,
-                item_id,
-                title,
-                out.state.difficulty,
-                out.state.stability,
-                now_secs,
-                next_due,
-                if pinned { "easy" } else { "good" }
-            ],
-        )?;
+                params![
+                    space,
+                    item_id,
+                    title,
+                    out.state.difficulty,
+                    out.state.stability,
+                    now_secs,
+                    next_due,
+                    if pinned { "easy" } else { "good" }
+                ],
+            )
+            .db()?;
         Ok((Some(1.0), Some(out.state.stability)))
     }
 
@@ -3165,45 +3306,49 @@ impl MemoryEngine {
             ((out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
         );
         let review_count = row.review_count.saturating_add(1);
-        self.conn.execute(
-            "UPDATE retention_states SET
+        self.conn
+            .execute(
+                "UPDATE retention_states SET
                 title = ?1, difficulty = ?2, stability = ?3, last_retrievability = ?4,
                 last_review_at = ?5, next_due_at = ?6, review_count = ?7,
                 last_outcome = ?8, updated_at = ?5
              WHERE space = ?9 AND item_id = ?10",
-            params![
-                title,
-                out.state.difficulty,
-                out.state.stability,
-                out.retrievability_before,
-                now_secs,
-                next_due,
-                review_count,
-                outcome_label,
-                space,
-                item_id,
-            ],
-        )?;
+                params![
+                    title,
+                    out.state.difficulty,
+                    out.state.stability,
+                    out.retrievability_before,
+                    now_secs,
+                    next_due,
+                    review_count,
+                    outcome_label,
+                    space,
+                    item_id,
+                ],
+            )
+            .db()?;
         let review_id = format!("rrev-{outcome_label}-{now_secs}-{review_count}-{item_id}");
-        self.conn.execute(
-            "INSERT OR IGNORE INTO retention_reviews (
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO retention_reviews (
                 review_id, space, item_id, outcome, rating, elapsed_days,
                 retrievability_before, difficulty_after, stability_after,
                 scheduled_interval_days, note, reviewed_at
              ) VALUES (?1, ?2, ?3, ?4, 'Good', ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
-            params![
-                review_id,
-                space,
-                item_id,
-                outcome_label,
-                elapsed_days,
-                out.retrievability_before,
-                out.state.difficulty,
-                out.state.stability,
-                out.next_interval_days,
-                now_secs,
-            ],
-        )?;
+                params![
+                    review_id,
+                    space,
+                    item_id,
+                    outcome_label,
+                    elapsed_days,
+                    out.retrievability_before,
+                    out.state.difficulty,
+                    out.state.stability,
+                    out.next_interval_days,
+                    now_secs,
+                ],
+            )
+            .db()?;
         let updated = make_concept_state(
             space,
             item_id,
@@ -3242,7 +3387,7 @@ impl MemoryEngine {
                 },
             )
             .optional()
-            .map_err(MemoryError::from)
+            .db()
     }
 
     fn load_retention_rows(
@@ -3252,21 +3397,24 @@ impl MemoryEngine {
         let mut stmt = self.conn.prepare(
             "SELECT item_id, title, difficulty, stability, last_review_at, next_due_at, review_count, lapses
              FROM retention_states WHERE space = ?1",
-        )?;
+        ).db()?;
         let mut map = BTreeMap::new();
-        for row in stmt.query_map([space], |r| {
-            Ok(RetentionRow {
-                item_id: r.get(0)?,
-                title: r.get(1)?,
-                difficulty: r.get(2)?,
-                stability: r.get(3)?,
-                last_review_at: r.get(4)?,
-                next_due_at: r.get(5)?,
-                review_count: r.get(6)?,
-                lapses: r.get(7)?,
+        for row in stmt
+            .query_map([space], |r| {
+                Ok(RetentionRow {
+                    item_id: r.get(0)?,
+                    title: r.get(1)?,
+                    difficulty: r.get(2)?,
+                    stability: r.get(3)?,
+                    last_review_at: r.get(4)?,
+                    next_due_at: r.get(5)?,
+                    review_count: r.get(6)?,
+                    lapses: r.get(7)?,
+                })
             })
-        })? {
-            let item = row?;
+            .db()?
+        {
+            let item = row.db()?;
             map.insert(item.item_id.clone(), item);
         }
         Ok(map)
@@ -3309,27 +3457,33 @@ impl MemoryEngine {
         ),
         MemoryError,
     > {
-        let mut stmt = self.conn.prepare(
-            "SELECT concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT concept_id, fact_id, title, intuition, formal_anchor, where_it_breaks,
                     topics_json, sources_json, created_at, updated_at
              FROM concepts WHERE space = ?1 ORDER BY concept_id ASC",
-        )?;
+            )
+            .db()?;
         let mut concepts = Vec::new();
         let mut fact_links = BTreeMap::new();
-        for row in stmt.query_map([space], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, i64>(9)?,
-            ))
-        })? {
+        for row in stmt
+            .query_map([space], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                ))
+            })
+            .db()?
+        {
             let (
                 id,
                 fact_id,
@@ -3341,7 +3495,7 @@ impl MemoryEngine {
                 sources_json,
                 created,
                 updated,
-            ) = row?;
+            ) = row.db()?;
             let topics: Vec<String> = serde_json::from_str(&topics_json).unwrap_or_default();
             let sources: Vec<String> = serde_json::from_str(&sources_json).unwrap_or_default();
             let mut c = Concept::new(
@@ -3369,22 +3523,25 @@ impl MemoryEngine {
         let mut estmt = self.conn.prepare(
             "SELECT from_concept_id, to_concept_id, link_kind, weight, rationale, created_at, updated_at
              FROM concept_edges WHERE space = ?1 ORDER BY from_concept_id, to_concept_id, link_kind",
-        )?;
+        ).db()?;
         let mut links = Vec::new();
         let mut weights = BTreeMap::new();
         let mut edge_meta = BTreeMap::new();
-        for row in estmt.query_map([space], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })? {
-            let (from, to, kind_raw, weight, rationale, created_at, updated_at) = row?;
+        for row in estmt
+            .query_map([space], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })
+            .db()?
+        {
+            let (from, to, kind_raw, weight, rationale, created_at, updated_at) = row.db()?;
             let kind = parse_link_kind(&kind_raw)?;
             let mut link = ConceptLink::new(
                 space,
@@ -3427,20 +3584,23 @@ impl MemoryEngine {
                 row_to_fact,
             )
             .optional()
-            .map_err(MemoryError::from)
+            .db()
     }
 
     fn list_active_facts(&self, space: &str) -> Result<Vec<FactRecord>, MemoryError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
                     evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
                     valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
              FROM facts WHERE space = ?1 AND status = 'active'
              ORDER BY pinned DESC, updated_at DESC, id ASC",
-        )?;
+            )
+            .db()?;
         let mut out = Vec::new();
-        for row in stmt.query_map([space], row_to_fact)? {
-            out.push(row?);
+        for row in stmt.query_map([space], row_to_fact).db()? {
+            out.push(row.db()?);
         }
         Ok(out)
     }
@@ -3490,17 +3650,20 @@ impl MemoryEngine {
                 )));
             }
         };
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
                     evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
                     valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
              FROM facts WHERE space = ?1 {status_clause}
              ORDER BY pinned DESC, updated_at DESC, id ASC
              LIMIT ?2"
-        ))?;
+            ))
+            .db()?;
         let mut out = Vec::new();
-        for row in stmt.query_map(params![space, cap], row_to_fact)? {
-            out.push(row?);
+        for row in stmt.query_map(params![space, cap], row_to_fact).db()? {
+            out.push(row.db()?);
         }
         if let Some(cat) = category_filter.map(str::trim).filter(|c| !c.is_empty()) {
             out.retain(|f| f.category.eq_ignore_ascii_case(cat));
@@ -3571,12 +3734,16 @@ impl MemoryEngine {
 
         let mut stmt = self
             .conn
-            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")?;
+            .prepare("SELECT fact_id, vector_blob FROM fact_embeddings WHERE space = ?1")
+            .db()?;
         let mut vectors: BTreeMap<String, Vec<f32>> = BTreeMap::new();
-        for row in stmt.query_map([&space], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })? {
-            let (fact_id, blob) = row?;
+        for row in stmt
+            .query_map([&space], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .db()?
+        {
+            let (fact_id, blob) = row.db()?;
             if let Some(vector) = decode_vector(&blob) {
                 vectors.insert(fact_id, vector);
             }
@@ -3624,30 +3791,42 @@ impl MemoryEngine {
         })?;
 
         let mut versions = Vec::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT id, space, subject, attribute, value, title, category, authority, source,
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, space, subject, attribute, value, title, category, authority, source,
                     evidence, slot_key, entity_id, claim_id, status, superseded_by, pinned,
                     valid_from, valid_until, created_at, updated_at, last_recalled_at, tags_json
              FROM facts WHERE space = ?1 AND slot_key = ?2
              ORDER BY created_at DESC, rowid DESC
              LIMIT 50",
-        )?;
-        for row in stmt.query_map(params![space, fact.slot_key], row_to_fact)? {
-            versions.push(row?);
+            )
+            .db()?;
+        for row in stmt
+            .query_map(params![space, fact.slot_key], row_to_fact)
+            .db()?
+        {
+            versions.push(row.db()?);
         }
 
         let mut history = Vec::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT receipt_id, space, fact_id, claim_id, slot_key, outcome, authority,
                     source, evidence, superseded_fact_ids_json, incumbent_fact_id,
                     conflict_id, reason, at_secs
              FROM revision_history
              WHERE space = ?1 AND slot_key = ?2
              ORDER BY at_secs DESC, rowid DESC
              LIMIT 50",
-        )?;
-        for row in stmt.query_map(params![space, fact.slot_key], row_to_history)? {
-            history.push(row?);
+            )
+            .db()?;
+        for row in stmt
+            .query_map(params![space, fact.slot_key], row_to_history)
+            .db()?
+        {
+            history.push(row.db()?);
         }
         Ok(FactTrail { versions, history })
     }
@@ -3663,11 +3842,12 @@ impl MemoryEngine {
         fact_id: &str,
     ) -> Result<Option<String>, MemoryError> {
         let space = self.policy.resolve_space(space_opt)?;
-        Ok(self
-            .conn
-            .prepare_cached("SELECT title FROM facts WHERE id = ?1 AND space = ?2")?
+        self.conn
+            .prepare_cached("SELECT title FROM facts WHERE id = ?1 AND space = ?2")
+            .db()?
             .query_row(params![fact_id, space], |r| r.get(0))
-            .optional()?)
+            .optional()
+            .db()
     }
 
     /// Returns a short fingerprint that changes whenever facts, links, or lessons in any
@@ -3679,26 +3859,29 @@ impl MemoryEngine {
     pub fn change_stamp(&self) -> Result<String, MemoryError> {
         let mut hasher = DefaultHasher::new();
         for space in self.visible_spaces()? {
-            let counters: [i64; 6] = self.conn.query_row(
-                "SELECT
+            let counters: [i64; 6] = self
+                .conn
+                .query_row(
+                    "SELECT
                     (SELECT COUNT(*) FROM facts WHERE space = ?1),
                     (SELECT COALESCE(MAX(updated_at), 0) FROM facts WHERE space = ?1),
                     (SELECT COUNT(*) FROM revision_history WHERE space = ?1),
                     (SELECT COUNT(*) FROM concept_edges WHERE space = ?1),
                     (SELECT COUNT(*) FROM lessons WHERE space = ?1),
                     (SELECT COALESCE(MAX(updated_at), 0) FROM lessons WHERE space = ?1)",
-                [&space],
-                |r| {
-                    Ok([
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ])
-                },
-            )?;
+                    [&space],
+                    |r| {
+                        Ok([
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ])
+                    },
+                )
+                .db()?;
             (space, counters).hash(&mut hasher);
         }
         Ok(format!("{:016x}", hasher.finish()))
@@ -3715,18 +3898,24 @@ impl MemoryEngine {
         limit: usize,
     ) -> Result<Vec<(String, i64)>, MemoryError> {
         let cap = i64::try_from(limit.min(MAX_LISTED_FACTS)).unwrap_or(0);
-        let mut stmt = self.conn.prepare(
-            "SELECT id, last_recalled_at FROM facts
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, last_recalled_at FROM facts
              WHERE space = ?1 AND last_recalled_at >= ?2 AND status IN ('active', 'contested')
              ORDER BY last_recalled_at DESC, id ASC
              LIMIT ?3",
-        )?;
+            )
+            .db()?;
         let mut out: Vec<(String, i64)> = Vec::new();
         for space in self.visible_spaces()? {
-            for row in stmt.query_map(params![space, since_secs, cap], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })? {
-                out.push(row?);
+            for row in stmt
+                .query_map(params![space, since_secs, cap], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .db()?
+            {
+                out.push(row.db()?);
             }
         }
         out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -3747,10 +3936,13 @@ impl MemoryEngine {
     ) -> Result<FactRecord, MemoryError> {
         let space = self.policy.resolve_write_space(space_opt)?;
         let now = now_unix_secs();
-        let changed = self.conn.execute(
-            "UPDATE facts SET pinned = ?1, updated_at = ?2 WHERE space = ?3 AND id = ?4",
-            params![i64::from(pinned), now, space, fact_id.trim()],
-        )?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE facts SET pinned = ?1, updated_at = ?2 WHERE space = ?3 AND id = ?4",
+                params![i64::from(pinned), now, space, fact_id.trim()],
+            )
+            .db()?;
         if changed == 0 {
             return Err(MemoryError::NotFound(format!(
                 "fact '{}' not found in space '{space}'",
@@ -3762,20 +3954,26 @@ impl MemoryEngine {
     }
 
     fn count_facts(&self, space: &str, status: &str) -> Result<usize, MemoryError> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = ?2",
-            params![space, status],
-            |r| r.get(0),
-        )?;
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM facts WHERE space = ?1 AND status = ?2",
+                params![space, status],
+                |r| r.get(0),
+            )
+            .db()?;
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
     fn count_lessons(&self, space: &str, status: &str) -> Result<usize, MemoryError> {
-        let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM lessons WHERE space = ?1 AND status = ?2",
-            params![space, status],
-            |r| r.get(0),
-        )?;
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM lessons WHERE space = ?1 AND status = ?2",
+                params![space, status],
+                |r| r.get(0),
+            )
+            .db()?;
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
@@ -3795,7 +3993,8 @@ impl MemoryEngine {
                 [lesson_id],
                 |r| r.get(0),
             )
-            .optional()?
+            .optional()
+            .db()?
             .ok_or_else(|| MemoryError::NotFound(format!("lesson #{lesson_id} not found")))
     }
 
@@ -3807,7 +4006,7 @@ impl MemoryEngine {
                 params![space, lesson_id],
                 row_to_lesson,
             )
-            .optional()?
+            .optional().db()?
             .ok_or_else(|| {
                 MemoryError::NotFound(format!("lesson #{lesson_id} not found in space '{space}'"))
             })

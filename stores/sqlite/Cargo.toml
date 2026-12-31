@@ -1,0 +1,16 @@
+[package]
+name = "opensecond-memory-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Swappable SQLite WAL + FTS5 storage backend schema and helpers for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+rusqlite = { workspace = true }
+
+[lints]
+workspace = true

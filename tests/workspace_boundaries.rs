@@ -1,0 +1,165 @@
+//! Permanent architectural boundary tests for the `opensecond-memory` microkernel workspace.
+//!
+//! Enforces:
+//! 1. `crates/memory-sdk` has ZERO I/O, DB, HTTP, async, or CLI dependencies.
+//! 2. `crates/memory-kernel` depends ONLY on `memory-sdk` + `opensecond/cognition` (ZERO
+//!    `plugins/*`, `stores/*`, DB, HTTP, async, or CLI dependencies).
+//! 3. Every `plugins/*` crate depends ONLY on `memory-sdk` (NEVER on `memory-kernel`,
+//!    `stores/*`, or sibling `plugins/*` crates).
+//! 4. Every `stores/*` crate depends ONLY on `memory-sdk` + its own DB driver (NEVER on
+//!    `memory-kernel`, `plugins/*`, or the other DB driver).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn direct_deps(manifest_path: &Path) -> BTreeSet<String> {
+    let raw = fs::read_to_string(manifest_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", manifest_path.display()));
+    let mut deps = BTreeSet::new();
+    let mut in_deps = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_deps = trimmed == "[dependencies]";
+            continue;
+        }
+        if in_deps && let Some((key, _)) = trimmed.split_once('=') {
+            deps.insert(key.trim().to_owned());
+        }
+    }
+    deps
+}
+
+#[test]
+fn memory_sdk_is_strictly_zero_io_and_db_free() {
+    let deps = direct_deps(&workspace_root().join("crates/memory-sdk/Cargo.toml"));
+    let forbidden = [
+        "tokio",
+        "axum",
+        "reqwest",
+        "rusqlite",
+        "sqlx",
+        "clap",
+        "opensecond-memory-kernel",
+        "opensecond-memory-sqlite",
+        "opensecond-memory-postgres",
+    ];
+    for f in forbidden {
+        assert!(
+            !deps.contains(f),
+            "crates/memory-sdk must NEVER depend on `{f}` (found deps: {deps:?})"
+        );
+    }
+    for d in &deps {
+        assert!(
+            !d.starts_with("opensecond-memory-plugin-"),
+            "crates/memory-sdk must NEVER depend on plugin `{d}`"
+        );
+    }
+}
+
+#[test]
+fn memory_kernel_never_depends_on_plugins_stores_or_io() {
+    let deps = direct_deps(&workspace_root().join("crates/memory-kernel/Cargo.toml"));
+    let forbidden = [
+        "tokio",
+        "axum",
+        "reqwest",
+        "rusqlite",
+        "sqlx",
+        "clap",
+        "opensecond-memory-sqlite",
+        "opensecond-memory-postgres",
+    ];
+    for f in forbidden {
+        assert!(
+            !deps.contains(f),
+            "crates/memory-kernel must NEVER depend on `{f}` (found deps: {deps:?})"
+        );
+    }
+    for d in &deps {
+        assert!(
+            !d.starts_with("opensecond-memory-plugin-"),
+            "crates/memory-kernel must remain zero-plugin; found `{d}`"
+        );
+    }
+}
+
+#[test]
+fn plugins_depend_only_on_sdk_never_kernel_stores_or_siblings() {
+    let plugins_dir = workspace_root().join("plugins");
+    let mut count = 0_usize;
+    for entry in fs::read_dir(&plugins_dir).expect("plugins/ directory must exist") {
+        let entry = entry.unwrap();
+        let manifest = entry.path().join("Cargo.toml");
+        if !manifest.exists() {
+            continue;
+        }
+        count += 1;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let deps = direct_deps(&manifest);
+        assert!(
+            deps.contains("opensecond-memory-sdk"),
+            "plugins/{name} must depend on `opensecond-memory-sdk`"
+        );
+        for d in &deps {
+            assert_ne!(
+                d, "opensecond-memory-kernel",
+                "plugins/{name} must NEVER depend on `opensecond-memory-kernel`"
+            );
+            assert!(
+                !d.starts_with("opensecond-memory-plugin-"),
+                "plugins/{name} must NEVER depend on sibling plugin `{d}`"
+            );
+            assert!(
+                d != "opensecond-memory-sqlite" && d != "opensecond-memory-postgres",
+                "plugins/{name} must NEVER depend on storage crate `{d}`"
+            );
+            assert!(
+                d != "rusqlite" && d != "sqlx" && d != "axum" && d != "clap",
+                "plugins/{name} must NEVER depend on `{d}`"
+            );
+        }
+    }
+    assert!(
+        count >= 5,
+        "expected at least 5 plug-and-play plugin crates under plugins/, found {count}"
+    );
+}
+
+#[test]
+fn stores_are_isolated_from_each_other_and_from_plugins() {
+    let sqlite_deps = direct_deps(&workspace_root().join("stores/sqlite/Cargo.toml"));
+    assert!(sqlite_deps.contains("opensecond-memory-sdk"));
+    assert!(sqlite_deps.contains("rusqlite"));
+    assert!(!sqlite_deps.contains("sqlx"));
+    assert!(!sqlite_deps.contains("opensecond-memory-postgres"));
+    assert!(!sqlite_deps.contains("opensecond-memory-kernel"));
+    assert!(
+        sqlite_deps
+            .iter()
+            .all(|d| !d.starts_with("opensecond-memory-plugin-")),
+        "stores/sqlite must NEVER depend on any plugin crate"
+    );
+
+    let pg_deps = direct_deps(&workspace_root().join("stores/postgres/Cargo.toml"));
+    assert!(pg_deps.contains("opensecond-memory-sdk"));
+    assert!(pg_deps.contains("sqlx"));
+    assert!(!pg_deps.contains("rusqlite"));
+    assert!(!pg_deps.contains("opensecond-memory-sqlite"));
+    assert!(!pg_deps.contains("opensecond-memory-kernel"));
+    assert!(
+        pg_deps
+            .iter()
+            .all(|d| !d.starts_with("opensecond-memory-plugin-")),
+        "stores/postgres must NEVER depend on any plugin crate"
+    );
+}

@@ -1,0 +1,15 @@
+[package]
+name = "opensecond-memory-plugin-graph"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Plug-and-play ConceptGraph, ADR-0052 lateral-inhibition EntityGraph, and IterativeBridge multi-hop expansion plugin for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+
+[lints]
+workspace = true

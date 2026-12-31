@@ -1,0 +1,23 @@
+[package]
+name = "opensecond-memory-plugin-model-4b"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Plug-and-play local 4B cognitive memory model ([OBSERVE]/[REFLECT]/[RECALL_GATE]), L0->L1->L2 consolidation, bounded verifier, and fact extractor plugin."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

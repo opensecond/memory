@@ -23,7 +23,7 @@ use crate::schema::default_db_path;
 use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
 use crate::space::AccessPolicy;
 use crate::store::{MemoryEngine, now_unix_secs};
-use crate::transport::http::{HealthInfo, serve_http};
+use crate::transport::http::{HealthInfo, HttpSecurityConfig, serve_http_with_security};
 use crate::transport::stdio::serve_stdio;
 use crate::types::{
     AuthorityTier, GraphLinkRequest, IngestRequest, LogLessonRequest, RecallRequest,
@@ -213,6 +213,22 @@ pub struct ServeArgs {
     /// Optional Bearer authentication secret required on `/mcp`.
     #[arg(long, env = "OPENSECOND_MEMORY_TOKEN")]
     pub token: Option<String>,
+
+    /// Additional browser `Origin` headers allowed to call `/api/*` and `/mcp` (comma-separated).
+    #[arg(
+        long = "allow-origin",
+        env = "OPENSECOND_MEMORY_ALLOW_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub allow_origins: Vec<String>,
+
+    /// Additional HTTP `Host` headers permitted beyond loopback and Tailscale `MagicDNS`.
+    #[arg(
+        long = "allow-host",
+        env = "OPENSECOND_MEMORY_ALLOW_HOSTS",
+        value_delimiter = ','
+    )]
+    pub allow_hosts: Vec<String>,
 }
 
 /// Arguments for `ui`.
@@ -229,6 +245,22 @@ pub struct UiArgs {
     /// Optional Bearer authentication secret required on `/mcp` and `/api/*`.
     #[arg(long, env = "OPENSECOND_MEMORY_TOKEN")]
     pub token: Option<String>,
+
+    /// Additional browser `Origin` headers allowed to call `/api/*` and `/mcp` (comma-separated).
+    #[arg(
+        long = "allow-origin",
+        env = "OPENSECOND_MEMORY_ALLOW_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub allow_origins: Vec<String>,
+
+    /// Additional HTTP `Host` headers permitted beyond loopback and Tailscale `MagicDNS`.
+    #[arg(
+        long = "allow-host",
+        env = "OPENSECOND_MEMORY_ALLOW_HOSTS",
+        value_delimiter = ','
+    )]
+    pub allow_hosts: Vec<String>,
 
     /// Do not automatically open the system web browser on startup.
     #[arg(long)]
@@ -582,8 +614,8 @@ pub enum HookEvent {
 #[allow(clippy::struct_excessive_bools)]
 pub struct ConsolidateArgs {
     /// Target Space (defaults to the active write/default Space).
-    #[arg(long)]
-    pub space: Option<String>,
+    #[arg(long = "target-space")]
+    pub target_space: Option<String>,
 
     /// Consolidate every visible Space instead of only the active write Space.
     #[arg(long)]
@@ -742,11 +774,16 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
         Commands::Serve(args) => {
             let server = McpServer::new(engine);
             let health = HealthInfo::from_server(&server);
-            serve_http(
+            let security = HttpSecurityConfig {
+                allow_origins: args.allow_origins,
+                allow_hosts: args.allow_hosts,
+            };
+            serve_http_with_security(
                 args.listen,
                 Arc::new(Mutex::new(server)),
                 args.token,
                 health,
+                security,
             )
             .await?;
         }
@@ -758,11 +795,16 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
             let server = McpServer::new(engine);
             let health = HealthInfo::from_server(&server);
-            serve_http(
+            let security = HttpSecurityConfig {
+                allow_origins: args.allow_origins,
+                allow_hosts: args.allow_hosts,
+            };
+            serve_http_with_security(
                 args.listen,
                 Arc::new(Mutex::new(server)),
                 args.token,
                 health,
+                security,
             )
             .await?;
         }
@@ -1253,7 +1295,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 let space_arg = if args.all_spaces {
                     Some("*")
                 } else {
-                    args.space.as_deref()
+                    args.target_space.as_deref()
                 };
                 let view = engine.list_rollups(space_arg, None)?;
                 if args.json {
@@ -1281,7 +1323,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 let target_spaces: Vec<Option<String>> = if args.all_spaces {
                     engine.visible_spaces()?.into_iter().map(Some).collect()
                 } else {
-                    vec![args.space.clone()]
+                    vec![args.target_space.clone()]
                 };
                 let mut reports = Vec::with_capacity(target_spaces.len());
                 for sp in target_spaces {
@@ -1362,4 +1404,16 @@ fn read_optional_hook_stdin() -> HookStdinPayload {
         text: Some(trimmed.to_owned()),
         ..HookStdinPayload::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::Cli;
+
+    #[test]
+    fn cli_command_tree_has_no_conflicting_flags() {
+        Cli::command().debug_assert();
+    }
 }

@@ -1,38 +1,39 @@
-//! `opensecond-memory`: standalone local-first AI agent memory and MCP server built
-//! directly on `opensecond/cognition` (`opensecond-ground`, `opensecond-revision`,
-//! `opensecond-mnemonic`, and `opensecond-scope`) plus local SQLite WAL + FTS5.
+//! `opensecond-memory`: standalone local-first AI agent memory & MCP server built as a
+//! multi-crate microkernel workspace (`crates/memory-sdk`, `crates/memory-kernel`,
+//! `stores/{sqlite,postgres}`, and plug-and-play `plugins/*`).
+//!
+//! This root crate acts as the composition root, CLI binary, and 100% backward-compatible
+//! library facade so embedded consumers can depend on `opensecond-memory` with
+//! `default-features = false` (zero `rusqlite` / `libsqlite3-sys` conflict).
 
-pub mod affinity;
+pub use opensecond_memory_kernel::{cognition, mnemonic};
+pub use opensecond_memory_plugin_vector::{affinity, embed};
+#[cfg(feature = "postgres")]
+pub use opensecond_memory_postgres::{schema as postgres_schema, store as postgres_store};
+pub use opensecond_memory_sdk::{error, space, types};
+#[cfg(feature = "sqlite")]
+pub use opensecond_memory_sqlite::schema;
+
 #[cfg(feature = "sqlite")]
 pub mod cli;
-pub mod cognition;
-pub mod embed;
-pub mod error;
 #[cfg(feature = "sqlite")]
 pub mod hooks;
 #[cfg(feature = "sqlite")]
 pub mod ingest_ops;
 #[cfg(feature = "sqlite")]
 pub mod mcp;
-pub mod mnemonic;
 pub mod pipeline;
-#[cfg(feature = "postgres")]
-pub mod postgres_schema;
-#[cfg(feature = "postgres")]
-pub mod postgres_store;
-#[cfg(feature = "sqlite")]
-pub mod schema;
 pub mod setup;
-pub mod space;
 #[cfg(feature = "sqlite")]
 pub mod store;
 #[cfg(feature = "sqlite")]
 pub mod transport;
-pub mod types;
 
 pub use error::MemoryError;
 #[cfg(feature = "sqlite")]
 pub use mcp::{McpOutcome, McpServer};
+pub use opensecond_memory_kernel::MemoryKernel;
+pub use opensecond_memory_sdk::traits::MemoryPlugin;
 pub use pipeline::{MemoryPipeline, PipelineManifest, context::ModuleMode};
 #[cfg(feature = "postgres")]
 pub use postgres_store::{
