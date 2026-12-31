@@ -148,6 +148,13 @@ pub fn extract_focused_passage(query: &str, value: &str, max_chars: usize) -> St
     }
 
     // Score each line by distinct query-term hits + numeric/rare match weight.
+    // In personal/conversational transcripts (`user:` / `assistant:`), give `user:` turns a
+    // moderate evidence bonus so long verbose assistant replies never drown out the user's own
+    // factual statements, acquisitions, or updates.
+    let has_dialogue_roles = lines.iter().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("user:") || t.starts_with("assistant:")
+    });
     let line_scores: Vec<f64> = lines
         .iter()
         .enumerate()
@@ -176,6 +183,9 @@ pub fn extract_focused_passage(query: &str, value: &str, max_chars: usize) -> St
                     score += (distinct as f64) * 0.65;
                 }
             }
+            if score > 0.0 && has_dialogue_roles && line.trim_start().starts_with("user:") {
+                score *= 1.75;
+            }
             // Tiny recency tie-break toward later turns inside the same session (updates).
             #[allow(clippy::cast_precision_loss)]
             let pos_frac = (idx as f64) / (lines.len().max(1) as f64);
@@ -200,6 +210,33 @@ pub fn extract_focused_passage(query: &str, value: &str, max_chars: usize) -> St
         // No lexical match inside this document (e.g. pure semantic/cross-lingual match):
         // return head + tail slice so both opening context and latest turns remain visible.
         return head_and_tail(trimmed, max_chars);
+    }
+
+    // If a dialogue window landed strictly inside an assistant reply (no `user:` line present),
+    // anchor it with the nearest preceding `user:` prompt so the user's assertion/context is never
+    // clipped away by verbose assistant lists.
+    let anchor_user_prefix: Option<String> = if has_dialogue_roles
+        && w1_start > 0
+        && !lines[w1_start..w1_end]
+            .iter()
+            .any(|l| l.trim_start().starts_with("user:"))
+    {
+        (0..w1_start)
+            .rev()
+            .find(|&i| lines[i].trim_start().starts_with("user:"))
+            .map(|u_idx| take_chars(lines[u_idx], (max_chars * 32) / 100))
+    } else {
+        None
+    };
+
+    if let Some(prefix) = anchor_user_prefix {
+        let prefix_len = prefix.chars().count();
+        let body_budget = max_chars.saturating_sub(prefix_len + 7);
+        if body_budget >= 200 {
+            let (full_s, full_e, _) = best_line_window(&lines, &line_scores, body_budget, None);
+            let body = join_lines_capped(&lines[full_s..full_e], body_budget);
+            return format!("{prefix}\n[...]\n{body}");
+        }
     }
 
     let first_text = join_lines_capped(&lines[w1_start..w1_end], first_budget);
@@ -627,13 +664,37 @@ pub fn expand_parent_passage(
         back_used += len;
     }
 
+    // In multi-turn transcripts (`user:` / `assistant:`), if the expanded window starts inside a
+    // long `assistant:` reply (so the triggering `user:` turn lies before `start`), prepend the
+    // nearest preceding `user:` line so user-declared facts, quantities, and updates are never
+    // truncated away by verbose assistant lists.
+    let has_dialogue_roles = parent_lines.iter().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("user:") || t.starts_with("assistant:")
+    });
     let mut out = String::new();
     let mut used = 0_usize;
+    if has_dialogue_roles && start > 0 && !parent_lines[start].trim_start().starts_with("user:") {
+        if let Some(u_idx) = (0..start)
+            .rev()
+            .find(|&i| parent_lines[i].trim_start().starts_with("user:"))
+        {
+            let prefix_cap = (max_chars * 35) / 100;
+            if prefix_cap >= 80 {
+                let prefix = take_chars(parent_lines[u_idx], prefix_cap);
+                out.push_str(&prefix);
+                out.push_str("\n[...]\n");
+                used = out.chars().count();
+            }
+        }
+    }
+
     for (idx, line) in parent_lines[start..].iter().enumerate() {
         let add = line.chars().count() + usize::from(idx > 0);
         if used + add > max_chars {
             if idx == 0 {
-                let clipped: String = line.chars().take(max_chars).collect();
+                let rem = max_chars.saturating_sub(used);
+                let clipped: String = line.chars().take(rem).collect();
                 out.push_str(&clipped);
             }
             break;
@@ -680,6 +741,62 @@ mod tests {
         assert!(
             excerpt.contains("Bianchi road bike") && excerpt.contains("$1,450"),
             "focused passage must locate buried turn #80, got: {excerpt}"
+        );
+    }
+
+    #[test]
+    fn focused_passage_preserves_opening_user_turn_above_verbose_assistant_list() {
+        let mut lines = vec![
+            "user: I just picked up a new orchid from the nursery today, any care tips?".to_owned(),
+            "assistant: Congratulations! Here is a comprehensive soil and fertilizer guide:"
+                .to_owned(),
+        ];
+        for i in 0..40 {
+            lines.push(format!(
+                "- Step {i}: Monitor potting moisture and general indoor lighting carefully."
+            ));
+        }
+        lines.push(
+            "- Final note: Healthy plants thrive with balanced plant food and consistent watering."
+                .to_owned(),
+        );
+        let transcript = lines.join("\n");
+        let excerpt = extract_focused_passage(
+            "How many plants did I acquire in the last month?",
+            &transcript,
+            900,
+        );
+        assert!(
+            excerpt.contains("new orchid"),
+            "must preserve the triggering user: turn even when assistant lines repeat query terms, got: {excerpt}"
+        );
+    }
+
+    #[test]
+    fn expand_parent_passage_prepends_triggering_user_turn_for_assistant_subchunk() {
+        let mut lines = vec![
+            "user: Great news, Wells Fargo increased my mortgage pre-approval to $400,000 today!"
+                .to_owned(),
+            "assistant: Congratulations on the $400,000 pre-approval! Here are closing steps:"
+                .to_owned(),
+        ];
+        for i in 0..35 {
+            lines.push(format!(
+                "- Closing item {i}: Review escrow fees, title insurance, and inspection dates."
+            ));
+        }
+        let target_chunk =
+            "- Closing item 30: Review escrow fees, title insurance, and inspection dates.";
+        let parent = lines.join("\n");
+        let expanded = expand_parent_passage(
+            "What was my mortgage pre-approval from Wells Fargo?",
+            target_chunk,
+            &parent,
+            900,
+        );
+        assert!(
+            expanded.contains("$400,000"),
+            "expanded parent window must prepend triggering user: turn, got: {expanded}"
         );
     }
 }

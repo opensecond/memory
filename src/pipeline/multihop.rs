@@ -215,7 +215,101 @@ impl Retriever for IterativeBridgeRetriever {
                 .total_cmp(&a.score)
                 .then_with(|| a.fact_id.cmp(&b.fact_id))
         });
-        candidates.truncate(12);
+
+        // 3. Optional Hop-3 expansion on explicit multi-hop relational chains
+        //    (e.g. "country of citizenship of the spouse of the author of Our Mutual Friend"):
+        //    extract novel bridge entities from the top 2 Hop-2 passages and run one final
+        //    Space-isolated FTS lookup, rewarding the newest chronological mention.
+        let intent = crate::pipeline::intent::classify_query_intent(ctx.query);
+        if intent.is_multi_hop_chain && !candidates.is_empty() {
+            let mut visited_ids: BTreeSet<String> = seed_set
+                .iter()
+                .map(|s| (*s).to_owned())
+                .chain(candidates.iter().map(|c| c.fact_id.clone()))
+                .collect();
+            let mut seen_terms = query_lower_terms.clone();
+            for (ent, _, _) in &top_bridges {
+                for tok in ent.split(|c: char| !c.is_alphanumeric()) {
+                    if tok.len() >= 2 {
+                        seen_terms.insert(tok.to_lowercase());
+                    }
+                }
+            }
+            let mut hop3_entities: BTreeMap<String, f64> = BTreeMap::new();
+            for hop2 in candidates.iter().take(2) {
+                let Some(fact) = store.get_fact(ctx.space, &hop2.fact_id)? else {
+                    continue;
+                };
+                let speakers = collect_dialogue_speaker_labels(&fact.value);
+                // Focus around the Hop-2 bridge entity if present, else the query.
+                let anchor = top_bridges
+                    .first()
+                    .map_or(ctx.query, |(e, _, _)| e.as_str());
+                let focused =
+                    extract_focused_passage(anchor, &fact.value, self.sentence_window_chars);
+                for (ent, prox) in extract_novel_bridge_entities(&focused, &seen_terms, &speakers) {
+                    *hop3_entities.entry(ent).or_insert(0.0) += hop2.score * prox;
+                }
+            }
+            let mut top_h3: Vec<(String, f64)> = hop3_entities.into_iter().collect();
+            top_h3.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            top_h3.truncate(2);
+
+            let mut hop3_cands: BTreeMap<String, f64> = BTreeMap::new();
+            for (ent, _) in &top_h3 {
+                let mut hits = store.fts_search(ctx.space, ent, ctx.include_superseded)?;
+                #[allow(clippy::cast_precision_loss)]
+                if total_active >= 8 && (hits.len() as f64 / total_active as f64) > 0.65 {
+                    continue;
+                }
+                hits.truncate(12);
+                let mut enriched = Vec::new();
+                let mut max_ts = i64::MIN;
+                let mut min_ts = i64::MAX;
+                for (fid, raw) in hits {
+                    if visited_ids.contains(&fid) {
+                        continue;
+                    }
+                    let ts = store.get_fact(ctx.space, &fid)?.map_or(0, |f| f.updated_at);
+                    max_ts = max_ts.max(ts);
+                    min_ts = min_ts.min(ts);
+                    enriched.push((fid, raw, ts));
+                }
+                let span = (max_ts.saturating_sub(min_ts)).max(1);
+                for (rank, (fid, _, ts)) in enriched.into_iter().enumerate() {
+                    #[allow(clippy::cast_precision_loss)]
+                    let recency =
+                        ((ts.saturating_sub(min_ts)) as f64 / span as f64).clamp(0.0, 1.0);
+                    #[allow(clippy::cast_precision_loss)]
+                    let rank_decay = 1.0 / (1.0 + 0.10 * rank as f64);
+                    let sc = (0.30 * rank_decay * (0.65 + 0.55 * recency)).clamp(0.06, 0.48);
+                    hop3_cands
+                        .entry(fid)
+                        .and_modify(|e| {
+                            if sc > *e {
+                                *e = sc;
+                            }
+                        })
+                        .or_insert(sc);
+                }
+            }
+            for (fact_id, score) in hop3_cands {
+                if visited_ids.insert(fact_id.clone()) {
+                    candidates.push(Candidate {
+                        fact_id,
+                        score,
+                        raw_score: Some(score),
+                        signal: SignalKind::Graph,
+                    });
+                }
+            }
+            candidates.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| a.fact_id.cmp(&b.fact_id))
+            });
+        }
+        candidates.truncate(14);
 
         Ok(RetrieverOutput {
             retriever_id: self.id().to_owned(),
@@ -391,31 +485,86 @@ fn extract_novel_bridge_entities(
         "with",
         "from",
     ];
+    const RELATIONAL_OBJECT_PREFIXES: &[&str] = &[
+        "sport of ",
+        "religion of ",
+        "citizen of ",
+        "capital of ",
+        "origin of ",
+        "country of ",
+        "city of ",
+        "born in ",
+        "died in ",
+        "passed away in ",
+        "married to ",
+        "spouse of ",
+        "authored by ",
+        "written by ",
+        "founded by ",
+        "educated at ",
+        "educated is ",
+        "affiliated with ",
+        "member of ",
+        "plays ",
+    ];
+
+    // First pass: identify sentences that directly anchor on selective query terms so dense
+    // multi-fact lists (e.g. numbered facts in one chunk) do not leak unrelated neighboring lines
+    // as false bridge entities.
+    let parsed_sentences: Vec<(&str, bool)> = focused_window
+        .split(['.', '!', '?', '\n'])
+        .filter_map(|sentence| {
+            let trimmed = sentence.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let body = trimmed
+                .strip_prefix("user:")
+                .or_else(|| trimmed.strip_prefix("assistant:"))
+                .unwrap_or(trimmed);
+            let anchor_hits = body
+                .split_whitespace()
+                .filter(|t| {
+                    let low = t
+                        .trim_matches(|c: char| !c.is_alphanumeric())
+                        .to_lowercase();
+                    low.len() >= 3
+                        && query_lower_terms.contains(&low)
+                        && !EXCLUDED.contains(&low.as_str())
+                })
+                .count();
+            Some((body, anchor_hits > 0))
+        })
+        .collect();
+
+    let any_anchored = parsed_sentences.iter().any(|(_, anchored)| *anchored);
 
     let mut weights: BTreeMap<String, f64> = BTreeMap::new();
-    for sentence in focused_window.split(['.', '!', '?', '\n']) {
-        let trimmed = sentence.trim();
-        if trimmed.is_empty() {
+    for (body, has_query_anchor) in parsed_sentences {
+        if any_anchored && !has_query_anchor {
             continue;
         }
-        let body = trimmed
-            .strip_prefix("user:")
-            .or_else(|| trimmed.strip_prefix("assistant:"))
-            .unwrap_or(trimmed);
-
-        let tokens: Vec<&str> = body.split_whitespace().collect();
-        let has_query_anchor = tokens.iter().any(|t| {
-            let low = t
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase();
-            low.len() >= 3 && query_lower_terms.contains(&low)
-        });
         let sent_mult = if has_query_anchor { 3.0 } else { 0.45 };
 
-        for raw_tok in tokens {
+        // 1. Extract multi-word capitalized phrases and individual proper nouns / IDs.
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let mut phrase_buf: Vec<&str> = Vec::new();
+        let flush_phrase = |buf: &mut Vec<&str>, weights: &mut BTreeMap<String, f64>| {
+            if buf.len() >= 2 {
+                let joined = buf.join(" ");
+                let low = joined.to_lowercase();
+                if !EXCLUDED.contains(&low.as_str()) {
+                    *weights.entry(joined).or_insert(0.0) += sent_mult * 1.45;
+                }
+            }
+            buf.clear();
+        };
+
+        for raw_tok in &tokens {
             let clean =
                 raw_tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
             if clean.len() < 3 {
+                flush_phrase(&mut phrase_buf, &mut weights);
                 continue;
             }
             let first = clean.chars().next();
@@ -423,6 +572,7 @@ fn extract_novel_bridge_entities(
             let has_digit_code =
                 clean.chars().any(|c| c.is_ascii_digit()) && clean.chars().any(char::is_alphabetic);
             if !is_capitalized && !has_digit_code {
+                flush_phrase(&mut phrase_buf, &mut weights);
                 continue;
             }
             let lower = clean.to_lowercase();
@@ -430,9 +580,47 @@ fn extract_novel_bridge_entities(
                 || speaker_labels.contains(&lower)
                 || EXCLUDED.contains(&lower.as_str())
             {
+                flush_phrase(&mut phrase_buf, &mut weights);
                 continue;
             }
+            phrase_buf.push(clean);
             *weights.entry(clean.to_owned()).or_insert(0.0) += sent_mult;
+        }
+        flush_phrase(&mut phrase_buf, &mut weights);
+
+        // 2. Inside anchor-matched relational sentences, also extract lowercase bridge objects
+        //    (e.g. "associated with the sport of baseball" -> "baseball",
+        //     "sport of association football" -> "association football").
+        if has_query_anchor {
+            let low_body = body.to_lowercase();
+            for pat in RELATIONAL_OBJECT_PREFIXES {
+                if let Some(pos) = low_body.find(pat) {
+                    let rest = low_body[pos + pat.len()..].trim();
+                    let obj_words: Vec<&str> = rest
+                        .split_whitespace()
+                        .take(3)
+                        .map(|w| {
+                            w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                        })
+                        .take_while(|w| {
+                            !w.is_empty()
+                                && !matches!(
+                                    *w,
+                                    "and" | "or" | "in" | "at" | "on" | "for" | "with" | "who"
+                                )
+                        })
+                        .collect();
+                    if !obj_words.is_empty() {
+                        let phrase = obj_words.join(" ");
+                        if phrase.len() >= 3
+                            && !query_lower_terms.contains(&phrase)
+                            && !EXCLUDED.contains(&phrase.as_str())
+                        {
+                            *weights.entry(phrase).or_insert(0.0) += sent_mult * 1.5;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -473,5 +661,25 @@ mod tests {
             &speakers,
         );
         assert_eq!(bridges.first().map(|(e, _)| e.as_str()), Some("Trek"));
+    }
+
+    #[test]
+    fn extracts_lowercase_relational_bridge_ignoring_unanchored_lines() {
+        let q: BTreeSet<String> = ["which", "country", "sport", "steve", "sax"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let bridges = extract_novel_bridge_entities(
+            "34. Chanel was founded by Andy Warhol.\n\
+             35. Steve Sax is associated with the sport of baseball.\n\
+             36. Hines Ward plays for Pittsburgh.",
+            &q,
+            &BTreeSet::new(),
+        );
+        assert_eq!(bridges.first().map(|(e, _)| e.as_str()), Some("baseball"));
+        assert!(
+            !bridges.iter().any(|(e, _)| e == "Chanel" || e == "Hines"),
+            "unrelated numbered facts must not leak as bridges: {bridges:?}"
+        );
     }
 }
