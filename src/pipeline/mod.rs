@@ -32,6 +32,7 @@ pub mod persona;
 pub mod rerank;
 pub mod retrievers;
 pub mod timeline;
+pub mod verifier;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,8 +43,9 @@ use crate::error::MemoryError;
 pub use crate::pipeline::abstention::{AbstentionGate, PassThroughGate, ThresholdAbstentionGate};
 pub use crate::pipeline::bm25::OkapiBm25Subsystem;
 pub use crate::pipeline::chunking::{
-    PackedMemorySnippet, expand_parent_passage, extract_focused_passage, format_persona_header,
-    pack_recall_snippets, pack_recall_snippets_ranked, split_turn_chunks,
+    PackedMemorySnippet, expand_parent_passage, extract_focused_passage,
+    format_contradiction_pair_header, format_persona_header, pack_recall_snippets,
+    pack_recall_snippets_ranked, split_turn_chunks,
 };
 pub use crate::pipeline::consolidator::{
     ConsolidationOutput, ConsolidationSubsystem, HttpConsolidator, compile_rollups_from_episodes,
@@ -76,6 +78,11 @@ pub use crate::pipeline::retrievers::{
     ConceptGraphRetriever, Fts5Retriever, Retriever, VectorRetriever,
 };
 pub use crate::pipeline::timeline::{BiTemporalTimelineSubsystem, TimelineEntry};
+pub use crate::pipeline::verifier::{
+    BoundedRecallVerifier, BoundedVerificationConfig, GapSignal, VerificationPlan,
+    VerificationQuery, VerificationQueryKind, VerificationTrace, classify_fact_polarity,
+    find_contradiction_pair, inspect_recall_sufficiency,
+};
 use crate::types::{EpisodeCard, LivingRollup, RecallHit};
 
 const MAX_EXPANSION_SEEDS: usize = 8;
@@ -119,6 +126,8 @@ pub struct PipelineRecallOutcome {
     pub abstained_reason: Option<String>,
     /// Telemetry collected from any subsystems running in [`ModuleMode::Shadow`].
     pub shadow_observations: Vec<ShadowObservation>,
+    /// Bounded Step-2 agentic recall verification trace (empty/untriggered on fast path).
+    pub verification: VerificationTrace,
 }
 
 /// Composable, plug-and-play memory pipeline hosted by [`crate::store::MemoryEngine`].
@@ -132,6 +141,7 @@ pub struct MemoryPipeline {
     persona_ref: Option<Arc<PersonaSubsystem>>,
     timeline_ref: Option<Arc<BiTemporalTimelineSubsystem>>,
     consolidation_ref: Option<Arc<ConsolidationSubsystem>>,
+    verifier: Option<BoundedRecallVerifier>,
     modes: BTreeMap<String, ModuleMode>,
 }
 
@@ -159,6 +169,7 @@ impl MemoryPipeline {
             persona_ref: None,
             timeline_ref: None,
             consolidation_ref: None,
+            verifier: None,
             modes: BTreeMap::new(),
         }
     }
@@ -202,6 +213,7 @@ impl MemoryPipeline {
         p.persona_ref = Some(persona);
         p.timeline_ref = Some(timeline);
         p.consolidation_ref = Some(consolidation);
+        p.verifier = Some(BoundedRecallVerifier::default());
         p
     }
 
@@ -223,6 +235,7 @@ impl MemoryPipeline {
             persona_ref: None,
             timeline_ref: None,
             consolidation_ref: None,
+            verifier: None,
             modes: BTreeMap::new(),
         }
     }
@@ -298,6 +311,13 @@ impl MemoryPipeline {
     #[must_use]
     pub fn with_mode(mut self, module_id: impl Into<String>, mode: ModuleMode) -> Self {
         self.set_mode(module_id, mode);
+        self
+    }
+
+    /// Attaches a bounded Step-2 [`BoundedRecallVerifier`] to this pipeline (builder style).
+    #[must_use]
+    pub fn with_verifier(mut self, verifier: BoundedRecallVerifier) -> Self {
+        self.verifier = Some(verifier);
         self
     }
 
@@ -585,7 +605,31 @@ impl MemoryPipeline {
         }
 
         // 4. Fuse multi-retriever candidates with FSRS-5 retention.
-        let fused = self.fusion.fuse(ctx, store, &outputs)?;
+        let mut fused = self.fusion.fuse(ctx, store, &outputs)?;
+
+        // 4b. Bounded Step-2 Agentic Recall Verification (`Reflect -> Re-query -> Verify`):
+        //     zero extra work on clear ~80% fast-path queries; max 1 extra round (<=2 targeted
+        //     Space-scoped micro-queries) when an evidence gap or one-sided contradiction fires.
+        let verification = if let Some(ref verifier) = self.verifier {
+            match self.mode(verifier.id()) {
+                ModuleMode::Off => VerificationTrace::default(),
+                ModuleMode::Shadow => {
+                    let plan = inspect_recall_sufficiency(ctx.query, &fused, verifier.config);
+                    if plan.triggered {
+                        shadow_observations.push(ShadowObservation {
+                            module_id: verifier.id().to_owned(),
+                            slot: "agentic_verifier".to_owned(),
+                            item_count: plan.micro_queries.len(),
+                            note: Some(format!("signals={:?}", plan.signals)),
+                        });
+                    }
+                    VerificationTrace::default()
+                }
+                ModuleMode::Active => verifier.verify_and_augment(ctx, store, &mut fused)?,
+            }
+        } else {
+            VerificationTrace::default()
+        };
 
         // 5. Stage-2 reranking.
         let mut reranked = match self.mode(self.reranker.id()) {
@@ -611,6 +655,7 @@ impl MemoryPipeline {
                 used_embeddings,
                 abstained_reason: None,
                 shadow_observations,
+                verification,
             }),
             ModuleMode::Shadow => {
                 let decision = self.abstention_gate.evaluate(ctx, reranked.clone())?;
@@ -629,6 +674,7 @@ impl MemoryPipeline {
                     used_embeddings,
                     abstained_reason: None,
                     shadow_observations,
+                    verification,
                 })
             }
             ModuleMode::Active => match self.abstention_gate.evaluate(ctx, reranked)? {
@@ -637,12 +683,14 @@ impl MemoryPipeline {
                     used_embeddings,
                     abstained_reason: None,
                     shadow_observations,
+                    verification,
                 }),
                 AbstentionDecision::Abstain { reason } => Ok(PipelineRecallOutcome {
                     hits: Vec::new(),
                     used_embeddings,
                     abstained_reason: Some(reason),
                     shadow_observations,
+                    verification,
                 }),
             },
         }
