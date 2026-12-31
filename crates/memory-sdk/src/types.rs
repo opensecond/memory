@@ -207,7 +207,10 @@ pub struct RememberRequest {
     pub space: Option<String>,
     /// Subject/entity name (defaults to `title` or `"user"`).
     pub subject: Option<String>,
-    /// Predicate/attribute name (defaults to `"fact_value"`).
+    /// Predicate/attribute name. Pass an explicit attribute for facts that may later be
+    /// revised/superseded on the same `(subject, attribute)` slot; when omitted, a deterministic
+    /// content-hashed `note_<hash>` slot is used so distinct facts on the same subject never
+    /// overwrite each other.
     pub attribute: Option<String>,
     /// Fact assertion text/value.
     pub value: String,
@@ -262,6 +265,10 @@ pub struct RememberReceipt {
     pub stability_days: Option<f64>,
     /// True when an optional HTTP embedding was computed and persisted.
     pub embedded: bool,
+    /// Optional non-fatal guidance (e.g. when `attribute` was omitted and a content-hashed note
+    /// slot was used instead of an updatable slot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// Request payload for hybrid memory recall.

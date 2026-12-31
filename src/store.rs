@@ -1105,20 +1105,26 @@ impl MemoryEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let subject = explicit_subject.map_or_else(|| title.clone(), str::to_owned);
+        let missing_attr_hint = if explicit_attr.is_none() {
+            Some(
+                "Stored in an independent note slot because no attribute was provided. Pass an explicit attribute (e.g. \"database\", \"schedule\") for facts that should be replaced when updated later."
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
         let raw_attr_owned = if let Some(attr) = explicit_attr {
             attr.to_owned()
-        } else if explicit_subject.is_none() {
-            // Free-form note without an explicit `(subject, attribute)` slot: assign a
-            // deterministic content-hashed slot so distinct notes sharing a prefix or script
-            // never overwrite each other, while identical repeats still reinforce cleanly.
+        } else {
+            // Missing attribute (whether or not a subject was provided): assign a deterministic
+            // content-hashed slot so distinct facts on the same subject never overwrite each
+            // other, while identical repeats still reinforce cleanly.
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
             for b in value.as_bytes() {
                 h ^= u64::from(*b);
                 h = h.wrapping_mul(0x0100_0000_01b3);
             }
             format!("note_{h:016x}")
-        } else {
-            "fact_value".to_owned()
         };
         let raw_attr = raw_attr_owned.as_str();
         let category = req
@@ -1232,6 +1238,7 @@ impl MemoryEngine {
                 retrievability: r,
                 stability_days: stab,
                 embedded: false,
+                hint: missing_attr_hint,
             });
         }
 
@@ -1379,6 +1386,7 @@ impl MemoryEngine {
             retrievability,
             stability_days,
             embedded: false,
+            hint: missing_attr_hint,
         })
     }
 

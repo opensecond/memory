@@ -710,3 +710,194 @@ async fn backfill_embeddings_embeds_facts_saved_before_embed_server_connected() 
 
     embed_task.abort();
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn subject_without_attribute_keeps_distinct_facts_over_mcp_and_http() {
+    let studio = Studio::open().await;
+
+    // Seed a legacy fact sitting explicitly in the old `fact_value` slot to prove new
+    // attribute-less writes never overwrite it.
+    let legacy_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "attribute": "fact_value",
+                "value": "Legacy billing note",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let legacy_receipt: Value = serde_json::from_str(
+        legacy_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(legacy_receipt["outcome"], "expanded");
+    assert!(legacy_receipt.get("hint").is_none());
+
+    // 1–4 over MCP: three distinct attribute-less facts on the same subject all expand.
+    let r1_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "value": "The billing service runs on Postgres 17",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let r1: Value =
+        serde_json::from_str(r1_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r1["outcome"], "expanded");
+    assert!(r1["hint"].as_str().is_some_and(|h| h.contains("attribute")));
+
+    let r2_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "value": "Billing invoices go out on the first of the month",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let r2: Value =
+        serde_json::from_str(r2_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r2["outcome"], "expanded");
+    assert_ne!(r1["slot_key"], r2["slot_key"]);
+
+    let r3_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "value": "The billing repo uses Rust 2024",
+            }),
+        )
+        .await;
+    let r3: Value =
+        serde_json::from_str(r3_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(r3["outcome"], "expanded");
+    assert_eq!(r3["fact"]["authority"], "assistant");
+
+    // Duplicate sentence with the same subject reinforces cleanly and stays one fact.
+    let r1_dup_resp = studio
+        .tool(
+            "memory_remember",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "value": "The billing service runs on Postgres 17",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let r1_dup: Value = serde_json::from_str(
+        r1_dup_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(r1_dup["outcome"], "reinforced");
+    assert_eq!(r1_dup["fact"]["id"], r1["fact"]["id"]);
+
+    // Recall answers the Postgres question accurately, and all 4 facts (legacy + 3 new) stay live.
+    let recall_resp = studio
+        .tool(
+            "memory_recall",
+            json!({
+                "space": "home",
+                "query": "which database does billing run on",
+            }),
+        )
+        .await;
+    let recall_body: Value = serde_json::from_str(
+        recall_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let mcp_hit_values: Vec<&str> = recall_body["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["fact"]["value"].as_str())
+        .collect();
+    assert!(
+        mcp_hit_values.contains(&"The billing service runs on Postgres 17"),
+        "expected Postgres fact in MCP recall hits, got: {mcp_hit_values:?}"
+    );
+    let live_mcp = studio.live().await;
+    assert_eq!(live_mcp.len(), 4);
+    assert!(
+        live_mcp
+            .iter()
+            .any(|f| f["value"] == "Legacy billing note" && f["attribute"] == "fact_value")
+    );
+
+    // Same four-step scenario over HTTP API (`/api/facts` + `/api/recall`) on a separate subject.
+    let h1 = studio
+        .post(
+            "facts",
+            json!({
+                "space": "home",
+                "subject": "payments",
+                "value": "The payments service runs on Postgres 17",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let h2 = studio
+        .post(
+            "facts",
+            json!({
+                "space": "home",
+                "subject": "payments",
+                "value": "Payments payouts settle on the first of the month",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let h3 = studio
+        .post(
+            "facts",
+            json!({
+                "space": "home",
+                "subject": "payments",
+                "value": "The payments repo uses Rust 2024",
+                "authority": "assistant",
+            }),
+        )
+        .await;
+    assert_eq!(h1["outcome"], "expanded");
+    assert_eq!(h2["outcome"], "expanded");
+    assert_eq!(h3["outcome"], "expanded");
+    assert!(h1["hint"].as_str().is_some_and(|h| h.contains("attribute")));
+
+    let h_recall = studio
+        .post(
+            "recall",
+            json!({
+                "space": "home",
+                "query": "which database does payments run on",
+            }),
+        )
+        .await;
+    let http_hit_values: Vec<&str> = h_recall["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["fact"]["value"].as_str())
+        .collect();
+    assert!(
+        http_hit_values.contains(&"The payments service runs on Postgres 17"),
+        "expected Postgres fact in HTTP recall hits, got: {http_hit_values:?}"
+    );
+}

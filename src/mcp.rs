@@ -769,15 +769,21 @@ fn handle_tools_list() -> Value {
         }),
         json!({
             "name": "memory_remember",
-            "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic). Defaults to authority=\"assistant\" when omitted so agent observations cannot silently overwrite user-stated facts; pass authority=\"owner\" only for direct user statements, preferences, or explicit decisions.",
+            "description": "Store a fact with grounding provenance (opensecond-ground), AGM belief revision and automatic supersession (opensecond-revision), concept-graph registration, and FSRS-5 scheduling (opensecond-mnemonic). Facts that can change later need both `subject` and `attribute` so a later update on the same slot replaces the old value; omitting `attribute` stores an independent note that will not supersede or be superseded by other facts on the same subject. Defaults to authority=\"assistant\" when omitted so agent observations cannot silently overwrite user-stated facts; pass authority=\"owner\" only for direct user statements, preferences, or explicit decisions.",
             "annotations": { "readOnlyHint": false },
             "inputSchema": {
                 "type": "object",
                 "required": ["value"],
                 "properties": {
                     "space": { "type": "string" },
-                    "subject": { "type": "string" },
-                    "attribute": { "type": "string" },
+                    "subject": {
+                        "type": "string",
+                        "description": "Entity, person, project, or topic this fact is about (e.g. \"billing\", \"user\", \"postgres\")."
+                    },
+                    "attribute": {
+                        "type": "string",
+                        "description": "Named property of the subject (e.g. \"database\", \"deploy_day\", \"timezone\"). Required for any fact that may change or be corrected later so updates supersede the prior value; if omitted, the fact is stored in an independent content-hashed note slot."
+                    },
                     "value": { "type": "string" },
                     "title": { "type": "string" },
                     "category": { "type": "string" },
