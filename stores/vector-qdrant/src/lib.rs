@@ -23,7 +23,7 @@ impl QdrantConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`MemoryError::InvalidInput`] if endpoint, collection, or vector_dim is invalid.
+    /// Returns [`MemoryError::InvalidInput`] if endpoint, collection, or `vector_dim` is invalid.
     pub fn validate(&self) -> Result<(), MemoryError> {
         if self.endpoint.trim().is_empty()
             || self.collection.trim().is_empty()
@@ -75,7 +75,7 @@ impl QdrantAdapter {
         id: &str,
         space: &str,
         vector: &[f32],
-        metadata: Value,
+        metadata: &Value,
     ) -> Result<Value, MemoryError> {
         if vector.len() != self.config.vector_dim {
             return Err(MemoryError::InvalidInput(format!(
@@ -141,7 +141,7 @@ mod tests {
         .expect("adapter");
         assert!(
             adapter
-                .upsert_point_payload("f1", "eng", &[0.1, 0.2], json!({}))
+                .upsert_point_payload("f1", "eng", &[0.1, 0.2], &json!({}))
                 .is_err()
         );
         let search = adapter.search_payload("eng", &[0.1, 0.2, 0.3], 10);
