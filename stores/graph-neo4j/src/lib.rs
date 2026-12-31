@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use opensecond_memory_sdk::MemoryError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -15,6 +16,22 @@ pub struct CypherStatement {
     pub statement: String,
     /// Bound query parameters (never interpolated into `statement`).
     pub parameters: Value,
+}
+
+impl CypherStatement {
+    /// Validates that the statement is non-empty before dispatching to `Neo4j`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidInput`] if `statement` is blank.
+    pub fn validate(&self) -> Result<(), MemoryError> {
+        if self.statement.trim().is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "Cypher statement must not be empty".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Builds a Space-scoped entity + relation upsert Cypher statement.
