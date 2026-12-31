@@ -304,3 +304,105 @@ async fn streamable_http_auth_health_and_mcp_roundtrip() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn http_enforces_origin_host_and_cors_allowlist() {
+    use opensecond_memory::transport::http::{HttpSecurityConfig, build_router_with_security};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("cors.db");
+    let engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+    let server = McpServer::new(engine);
+    let health = HealthInfo::from_server(&server);
+    let security = HttpSecurityConfig {
+        allow_origins: vec!["https://app.example.com".to_owned()],
+        allow_hosts: vec!["memory.example.internal".to_owned()],
+    };
+    let app = build_router_with_security(Arc::new(Mutex::new(server)), None, health, security);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+
+    // 1. Foreign Origin is rejected with 403.
+    let evil = client
+        .post(format!("{base}/mcp"))
+        .header("Origin", "https://evil.invalid")
+        .header("Content-Type", "application/json")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(evil.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 2. Allow-listed Origin succeeds on CORS preflight (OPTIONS) and GET /health.
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/overview"))
+        .header("Origin", "https://app.example.com")
+        .header("Access-Control-Request-Method", "GET")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://app.example.com"
+    );
+
+    let allowed = client
+        .get(format!("{base}/health"))
+        .header("Origin", "https://app.example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        allowed
+            .headers()
+            .get("access-control-allow-origin")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "https://app.example.com"
+    );
+
+    // 3. Browser POST with non-JSON Content-Type is rejected with 415.
+    let bad_ct = client
+        .post(format!("{base}/mcp"))
+        .header("Origin", "https://app.example.com")
+        .header("Content-Type", "text/plain")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_ct.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // 4. Unknown Host header is rejected with 403, while allow-listed Host is accepted.
+    let bad_host = client
+        .get(format!("{base}/health"))
+        .header("Host", "rebind.evil.invalid:8742")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_host.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let ok_host = client
+        .get(format!("{base}/health"))
+        .header("Host", "memory.example.internal:8742")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_host.status(), reqwest::StatusCode::OK);
+
+    handle.abort();
+}

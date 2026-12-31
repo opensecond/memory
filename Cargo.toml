@@ -1,12 +1,75 @@
-[package]
-name = "opensecond-memory"
+[workspace]
+members = [
+    ".",
+    "crates/memory-sdk",
+    "crates/memory-kernel",
+    "stores/sqlite",
+    "stores/postgres",
+    "plugins/lexical",
+    "plugins/vector",
+    "plugins/graph",
+    "plugins/rerank",
+    "plugins/model-4b",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["aboudzein"]
 license = "MIT OR Apache-2.0"
-description = "Standalone local-first AI agent memory & MCP server built on opensecond/cognition: belief revision, concept graphs, FSRS-5 forgetting, and Space isolation."
 repository = "https://github.com/opensecond/memory"
+
+[workspace.dependencies]
+opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
+opensecond-memory-sdk = { path = "crates/memory-sdk" }
+opensecond-memory-kernel = { path = "crates/memory-kernel" }
+opensecond-memory-sqlite = { path = "stores/sqlite" }
+opensecond-memory-postgres = { path = "stores/postgres" }
+opensecond-memory-plugin-lexical = { path = "plugins/lexical" }
+opensecond-memory-plugin-vector = { path = "plugins/vector" }
+opensecond-memory-plugin-graph = { path = "plugins/graph" }
+opensecond-memory-plugin-rerank = { path = "plugins/rerank" }
+opensecond-memory-plugin-model-4b = { path = "plugins/model-4b" }
+axum = { version = "0.8", features = ["json", "tokio", "http1"] }
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring", "json"] }
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "io-std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+[package]
+name = "opensecond-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Standalone local-first AI agent memory & MCP server built on a microkernel workspace: belief revision, concept graphs, FSRS-5 forgetting, plug-and-play subsystems, and Space isolation."
+repository.workspace = true
 readme = "README.md"
 
 [[bin]]
@@ -16,38 +79,36 @@ required-features = ["sqlite"]
 
 [features]
 default = ["sqlite"]
-sqlite = ["dep:rusqlite"]
-postgres = ["dep:sqlx"]
+sqlite = ["dep:rusqlite", "dep:opensecond-memory-sqlite"]
+postgres = ["dep:sqlx", "dep:opensecond-memory-postgres"]
 
 [dependencies]
-opensecond-ground = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "f8e8d9055512360217135c0fa2eee64f79186150" }
-axum = { version = "0.8", features = ["json", "tokio", "http1"] }
-clap = { version = "4", features = ["derive", "env"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
-rusqlite = { version = "0.39", features = ["bundled"], optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring", "json"], optional = true }
-subtle = "2"
-thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util", "io-std"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+opensecond-memory-sdk = { workspace = true }
+opensecond-memory-kernel = { workspace = true }
+opensecond-memory-sqlite = { workspace = true, optional = true }
+opensecond-memory-postgres = { workspace = true, optional = true }
+opensecond-memory-plugin-lexical = { workspace = true }
+opensecond-memory-plugin-vector = { workspace = true }
+opensecond-memory-plugin-graph = { workspace = true }
+opensecond-memory-plugin-rerank = { workspace = true }
+opensecond-memory-plugin-model-4b = { workspace = true }
+opensecond-mnemonic = { workspace = true }
+axum = { workspace = true }
+clap = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true, optional = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, optional = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = { workspace = true }
 
-[lints.rust]
-unsafe_code = "deny"
-missing_docs = "warn"
-missing_debug_implementations = "warn"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
-must_use_candidate = "allow"
+[lints]
+workspace = true

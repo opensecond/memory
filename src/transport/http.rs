@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Serialize;
@@ -65,20 +66,61 @@ impl HealthInfo {
     }
 }
 
+/// Origin, Host, and CORS security policy for the HTTP server.
+#[derive(Debug, Clone, Default)]
+pub struct HttpSecurityConfig {
+    /// Additional allowed browser `Origin` headers (e.g. `https://app.example.com`,
+    /// `http://localhost:5173`, or `*`). Same-origin requests are always permitted.
+    pub allow_origins: Vec<String>,
+    /// Additional allowed HTTP `Host` headers (without port, or `*`). Loopback hosts
+    /// (`localhost`, `127.0.0.1`, `::1`) and Tailscale `MagicDNS` (`*.ts.net`) are always allowed.
+    pub allow_hosts: Vec<String>,
+}
+
+impl HttpSecurityConfig {
+    fn normalized_origins(&self) -> Vec<String> {
+        self.allow_origins
+            .iter()
+            .map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase())
+            .filter(|o| !o.is_empty())
+            .collect()
+    }
+
+    fn normalized_hosts(&self) -> Vec<String> {
+        self.allow_hosts
+            .iter()
+            .map(|h| extract_host_only(h.trim()).to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct HttpState {
     pub(crate) server: Arc<Mutex<McpServer>>,
     pub(crate) auth_token: Option<Arc<String>>,
     pub(crate) health: HealthInfo,
     pub(crate) session_seq: Arc<AtomicU64>,
+    pub(crate) security: Arc<HttpSecurityConfig>,
 }
 
 /// Builds the Axum router serving the standalone Web UI (`/` + `/api/*`), `/health`, and
-/// Streamable HTTP `/mcp`.
+/// Streamable HTTP `/mcp` with default loopback security.
 pub fn build_router(
     server: Arc<Mutex<McpServer>>,
     auth_token: Option<String>,
     health: HealthInfo,
+) -> Router {
+    build_router_with_security(server, auth_token, health, HttpSecurityConfig::default())
+}
+
+/// Builds the Axum router with an explicit [`HttpSecurityConfig`] for cross-origin UI embedding
+/// and custom host allow-lists.
+pub fn build_router_with_security(
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
+    security: HttpSecurityConfig,
 ) -> Router {
     let cleaned_token = auth_token
         .map(|t| t.trim().to_owned())
@@ -89,6 +131,7 @@ pub fn build_router(
         auth_token: cleaned_token,
         health,
         session_seq: Arc::new(AtomicU64::new(1)),
+        security: Arc::new(security),
     };
     Router::new()
         .route("/health", get(health_handler))
@@ -99,6 +142,10 @@ pub fn build_router(
                 .delete(mcp_delete_handler),
         )
         .merge(super::ui::ui_routes())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            origin_host_cors_middleware,
+        ))
         .with_state(state)
 }
 
@@ -113,13 +160,192 @@ pub async fn serve_http(
     auth_token: Option<String>,
     health: HealthInfo,
 ) -> Result<(), MemoryError> {
+    serve_http_with_security(
+        addr,
+        server,
+        auth_token,
+        health,
+        HttpSecurityConfig::default(),
+    )
+    .await
+}
+
+/// Binds `addr` and serves Streamable HTTP MCP & Web UI with explicit [`HttpSecurityConfig`].
+///
+/// # Errors
+///
+/// Returns [`MemoryError::Io`] if binding or serving fails.
+pub async fn serve_http_with_security(
+    addr: SocketAddr,
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
+    mut security: HttpSecurityConfig,
+) -> Result<(), MemoryError> {
+    let ip_str = addr.ip().to_string();
+    if !security.allow_hosts.iter().any(|h| h == &ip_str) {
+        security.allow_hosts.push(ip_str);
+    }
     let listener = TcpListener::bind(addr).await?;
-    let router = build_router(server, auth_token, health);
+    let router = build_router_with_security(server, auth_token, health, security);
     tracing::info!("opensecond-memory Streamable HTTP listening on http://{addr}/mcp");
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+fn extract_host_only(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return &rest[..end];
+        }
+        return rest;
+    }
+    trimmed.split(':').next().unwrap_or(trimmed)
+}
+
+fn is_host_allowed(host_header: &str, extra_hosts: &[String]) -> bool {
+    let host = extract_host_only(host_header).to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host.ends_with(".localhost")
+        || host.ends_with(".ts.net")
+    {
+        return true;
+    }
+    extra_hosts.iter().any(|h| h == "*" || h == &host)
+}
+
+fn origin_matches_host(origin: &str, host_header: Option<&str>) -> bool {
+    let Some(host) = host_header else {
+        return false;
+    };
+    let authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .map(|s| s.trim_end_matches('/'));
+    let Some(authority) = authority else {
+        return false;
+    };
+    if authority.eq_ignore_ascii_case(host.trim()) {
+        return true;
+    }
+    // Same host with default port omitted (e.g. `https://memory.example.com` vs `memory.example.com:443`).
+    let a_host = extract_host_only(authority);
+    let h_host = extract_host_only(host);
+    a_host.eq_ignore_ascii_case(h_host)
+        && ((origin.starts_with("http://") && host.ends_with(":80"))
+            || (origin.starts_with("https://") && host.ends_with(":443")))
+}
+
+async fn origin_host_cors_middleware(
+    State(state): State<HttpState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let headers = req.headers();
+
+    // 1. Validate `Host` header against DNS rebinding.
+    let host_str = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let Some(host) = host_str {
+        let extra_hosts = state.security.normalized_hosts();
+        if !is_host_allowed(host, &extra_hosts) {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({ "error": "forbidden: host not allowed" })),
+            )
+                .into_response();
+        }
+    }
+
+    // 2. Validate browser `Origin` header and serve CORS headers for allow-listed origins.
+    let origin_raw = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let mut cors_allow_origin: Option<String> = None;
+    if let Some(ref origin) = origin_raw {
+        let origin_norm = origin.trim_end_matches('/').to_ascii_lowercase();
+        let allowed_origins = state.security.normalized_origins();
+        let explicit_allow = allowed_origins
+            .iter()
+            .any(|o| o == "*" || o == &origin_norm);
+        let same_origin = origin_matches_host(origin, host_str);
+
+        if !explicit_allow && !same_origin {
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({ "error": "forbidden: origin not allowed" })),
+            )
+                .into_response();
+        }
+        if explicit_allow {
+            cors_allow_origin = Some(origin.clone());
+        }
+
+        // Handle CORS preflight cleanly.
+        if method == Method::OPTIONS {
+            let mut resp = StatusCode::NO_CONTENT.into_response();
+            attach_cors_headers(&mut resp, cors_allow_origin.as_deref().or(Some(origin)));
+            return resp;
+        }
+
+        // Reject browser simple-CORS non-JSON POST payloads on `/mcp` and `/api/*`.
+        if method == Method::POST && (path == "/mcp" || path.starts_with("/api/")) {
+            let is_json = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"));
+            if !is_json {
+                return (
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    axum::Json(json!({ "error": "content-type must be application/json" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let mut resp = next.run(req).await;
+    if let Some(origin) = cors_allow_origin {
+        attach_cors_headers(&mut resp, Some(&origin));
+    }
+    resp
+}
+
+fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
+    let headers = resp.headers_mut();
+    if let Some(orig) = origin
+        && let Ok(val) = HeaderValue::from_str(orig)
+    {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Authorization, Content-Type, Mcp-Session-Id"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("Mcp-Session-Id"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
 }
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {

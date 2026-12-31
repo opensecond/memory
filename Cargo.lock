@@ -1105,10 +1105,16 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
- "opensecond-ground",
+ "opensecond-memory-kernel",
+ "opensecond-memory-plugin-graph",
+ "opensecond-memory-plugin-lexical",
+ "opensecond-memory-plugin-model-4b",
+ "opensecond-memory-plugin-rerank",
+ "opensecond-memory-plugin-vector",
+ "opensecond-memory-postgres",
+ "opensecond-memory-sdk",
+ "opensecond-memory-sqlite",
  "opensecond-mnemonic",
- "opensecond-revision",
- "opensecond-scope",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -1121,6 +1127,96 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "opensecond-memory-kernel"
+version = "0.1.0"
+dependencies = [
+ "opensecond-ground",
+ "opensecond-memory-sdk",
+ "opensecond-mnemonic",
+ "opensecond-revision",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-graph"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-lexical"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-model-4b"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-rerank"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-plugin-vector"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "opensecond-memory-postgres"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "serde",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "opensecond-memory-sdk"
+version = "0.1.0"
+dependencies = [
+ "opensecond-revision",
+ "opensecond-scope",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "opensecond-memory-sqlite"
+version = "0.1.0"
+dependencies = [
+ "opensecond-memory-sdk",
+ "rusqlite",
 ]
 
 [[package]]

@@ -2184,3 +2184,120 @@ async fn recall_gate_second_hop_surfaces_contradiction_respects_space_and_forget
 
     handle.abort();
 }
+
+#[test]
+fn unicode_subjects_and_subjectless_notes_do_not_collide() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("unicode_slots.db");
+    let mut engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+
+    // 1. Distinct Arabic subjects with the same attribute must keep separate slots.
+    let sara = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("سارة".to_owned()),
+                attribute: Some("city".to_owned()),
+                value: "Amman".to_owned(),
+                ..Default::default()
+            },
+            DAY0,
+        )
+        .unwrap();
+    let khaled = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                subject: Some("خالد".to_owned()),
+                attribute: Some("city".to_owned()),
+                value: "Riyadh".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 10,
+        )
+        .unwrap();
+    assert_ne!(sara.slot_key, khaled.slot_key);
+    assert_eq!(khaled.superseded_fact_ids.len(), 0);
+
+    // 2. Subjectless notes sharing a 48+ char prefix and Arabic notes keep distinct slots.
+    let shared_prefix = "Architecture decision for the standalone service — section detail:";
+    let note_a = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("engineering".to_owned()),
+                value: format!("{shared_prefix} alpha choice uses SQLite WAL."),
+                ..Default::default()
+            },
+            DAY0 + 20,
+        )
+        .unwrap();
+    let note_b = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("engineering".to_owned()),
+                value: format!("{shared_prefix} beta choice uses Postgres."),
+                ..Default::default()
+            },
+            DAY0 + 30,
+        )
+        .unwrap();
+    assert_ne!(note_a.slot_key, note_b.slot_key);
+    assert_eq!(note_b.superseded_fact_ids.len(), 0);
+
+    let ar_a = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                value: "ملاحظة مهمة عن موعد الاجتماع الأول".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 40,
+        )
+        .unwrap();
+    let ar_b = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("personal".to_owned()),
+                value: "ملاحظة أخرى عن قائمة التسوق".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 50,
+        )
+        .unwrap();
+    assert_ne!(ar_a.slot_key, ar_b.slot_key);
+    assert_eq!(ar_b.superseded_fact_ids.len(), 0);
+}
+
+#[test]
+fn markdown_section_attributes_do_not_fuzzily_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("section_slots.db");
+    let mut engine = MemoryEngine::open(&db, AccessPolicy::unrestricted(false), None).unwrap();
+
+    let sec1 = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("engineering".to_owned()),
+                subject: Some("microkernel-architecture".to_owned()),
+                attribute: Some("section_1_core_kernel_boundary".to_owned()),
+                value: "Core kernel owns auth, spaces, and traits.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 60,
+        )
+        .unwrap();
+    let sec2 = engine
+        .remember_at(
+            RememberRequest {
+                space: Some("engineering".to_owned()),
+                subject: Some("microkernel-architecture".to_owned()),
+                attribute: Some("section_2_core_kernel_plugins".to_owned()),
+                value: "Plugins own storage, retrieval, and reranking.".to_owned(),
+                ..Default::default()
+            },
+            DAY0 + 70,
+        )
+        .unwrap();
+    assert_ne!(sec1.slot_key, sec2.slot_key);
+    assert_eq!(sec2.superseded_fact_ids.len(), 0);
+}

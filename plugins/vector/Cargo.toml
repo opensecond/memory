@@ -1,0 +1,19 @@
+[package]
+name = "opensecond-memory-plugin-vector"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Plug-and-play dense vector embedding client, cosine retriever, and map affinity plugin for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
