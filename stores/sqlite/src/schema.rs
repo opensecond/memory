@@ -7,23 +7,26 @@ use rusqlite::Connection;
 use opensecond_memory_sdk::error::MemoryError;
 use opensecond_memory_sdk::space::DEFAULT_SPACE;
 
-/// Default relative path under `$HOME` for the local SQLite database.
+/// Default path of the local SQLite database, relative to the home folder.
 pub const DEFAULT_DB_REL: &str = ".opensecond-memory/memory.db";
 
 /// Resolves the database path from `OPENSECOND_MEMORY_DB` or `~/.opensecond-memory/memory.db`.
+///
+/// The home folder is `HOME`, or `USERPROFILE` where `HOME` isn't set, which is the normal case on
+/// Windows. Without either, the database is `memory.db` in the current folder.
 pub fn default_db_path() -> PathBuf {
-    if let Ok(explicit) = std::env::var("OPENSECOND_MEMORY_DB") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    db_path_from(|name| std::env::var(name).ok())
+}
+
+fn db_path_from(var: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let set = |name: &str| var(name).filter(|value| !value.trim().is_empty());
+    if let Some(explicit) = set("OPENSECOND_MEMORY_DB") {
+        return PathBuf::from(explicit.trim());
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(DEFAULT_DB_REL);
-    }
-    PathBuf::from("memory.db")
+    set("HOME").or_else(|| set("USERPROFILE")).map_or_else(
+        || PathBuf::from("memory.db"),
+        |home| PathBuf::from(home).join(DEFAULT_DB_REL),
+    )
 }
 
 /// Applies SQLite pragmas (WAL, foreign keys, busy timeout) and creates all schema objects.
@@ -280,4 +283,43 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
     )
     .map_err(|e| MemoryError::Storage(e.to_string()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path_with(vars: &[(&str, &str)]) -> PathBuf {
+        db_path_from(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn database_path_is_the_same_from_every_folder() {
+        let in_home = PathBuf::from("home").join(DEFAULT_DB_REL);
+        let in_profile = PathBuf::from("profile").join(DEFAULT_DB_REL);
+        assert_eq!(path_with(&[("HOME", "home")]), in_home);
+        // Windows sets USERPROFILE and usually not HOME.
+        assert_eq!(path_with(&[("USERPROFILE", "profile")]), in_profile);
+        assert_eq!(
+            path_with(&[("HOME", " "), ("USERPROFILE", "profile")]),
+            in_profile
+        );
+        assert_eq!(
+            path_with(&[("HOME", "home"), ("USERPROFILE", "profile")]),
+            in_home
+        );
+    }
+
+    #[test]
+    fn an_explicit_path_comes_first() {
+        assert_eq!(
+            path_with(&[("OPENSECOND_MEMORY_DB", " data/m.db "), ("HOME", "home")]),
+            PathBuf::from("data/m.db")
+        );
+        assert_eq!(path_with(&[]), PathBuf::from("memory.db"));
+    }
 }
