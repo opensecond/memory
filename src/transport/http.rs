@@ -106,6 +106,7 @@ pub(crate) struct HttpState {
     pub(crate) session_seq: Arc<AtomicU64>,
     pub(crate) security: Arc<HttpSecurityConfig>,
     pub(crate) metrics: Arc<opensecond_memory_telemetry::MetricsRegistry>,
+    pub(crate) enterprise: super::enterprise_api::EnterprisePluginState,
 }
 
 /// Builds the Axum router serving the standalone Web UI (`/` + `/api/*`), `/health`, and
@@ -137,6 +138,7 @@ pub fn build_router_with_security(
         session_seq: Arc::new(AtomicU64::new(1)),
         security: Arc::new(security),
         metrics: Arc::new(opensecond_memory_telemetry::MetricsRegistry::new()),
+        enterprise: super::enterprise_api::EnterprisePluginState::default(),
     };
     Router::new()
         .route("/health", get(health_handler))
@@ -148,6 +150,7 @@ pub fn build_router_with_security(
                 .get(mcp_get_handler)
                 .delete(mcp_delete_handler),
         )
+        .merge(super::enterprise_api::enterprise_routes())
         .merge(super::ui::ui_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),

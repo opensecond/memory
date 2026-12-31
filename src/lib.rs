@@ -11,7 +11,12 @@ pub use opensecond_memory_blobs as blobs;
 pub use opensecond_memory_jobs as jobs;
 pub use opensecond_memory_kernel::{cognition, mnemonic};
 pub use opensecond_memory_models as models;
+pub use opensecond_memory_plugin_data_tables as data_tables;
+pub use opensecond_memory_plugin_doc_ingest as doc_ingest;
+pub use opensecond_memory_plugin_faq_qa as faq_qa;
+pub use opensecond_memory_plugin_multimodal as multimodal;
 pub use opensecond_memory_plugin_vector::{affinity, embed};
+pub use opensecond_memory_plugin_wiki as wiki;
 #[cfg(feature = "postgres")]
 pub use opensecond_memory_postgres::{schema as postgres_schema, store as postgres_store};
 pub use opensecond_memory_sdk::{enterprise, error, space, types};

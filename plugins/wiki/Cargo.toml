@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-wiki"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cognitive Living Wiki plugin with Map-Reduce long-document compilation, Hub Mode contributions, wikilinks/backlinks, AGM conflict linting, revisions/rollback, and 1.3x retrieval boost for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

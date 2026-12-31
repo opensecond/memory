@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-faq-qa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Curated FAQ / Q&A knowledge plugin with standard/similar/negative question filtering, exact-match fast-path, and batch CSV/JSON import-export for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

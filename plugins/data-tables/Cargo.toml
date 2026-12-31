@@ -1,0 +1,17 @@
+[package]
+name = "opensecond-memory-plugin-data-tables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Safe structured tabular data analysis plugin with strict typed JSON TableQuery DSL (zero raw SQL) and automatic schema/summary profiling for opensecond-memory."
+
+[dependencies]
+opensecond-memory-sdk = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

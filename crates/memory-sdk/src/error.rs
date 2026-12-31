@@ -39,6 +39,10 @@ pub enum MemoryError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
 
+    /// Optimistic-concurrency or state-transition conflict.
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// Requested record was not found inside the permitted Space.
     #[error("not found: {0}")]
     NotFound(String),
