@@ -197,6 +197,9 @@ pub enum Commands {
 
     /// Print a ready-to-paste MCP configuration snippet for a coding client.
     Setup(SetupArgs),
+
+    /// Generate and store embedding vectors for existing active facts saved before `--embed-url` was connected.
+    BackfillEmbeddings(BackfillEmbeddingsArgs),
 }
 
 /// Arguments for `serve`.
@@ -662,6 +665,18 @@ pub struct SetupArgs {
     pub hooks: bool,
 }
 
+/// Arguments for `backfill-embeddings`.
+#[derive(Debug, Args)]
+pub struct BackfillEmbeddingsArgs {
+    /// Maximum number of unembedded active facts to process in this run.
+    #[arg(long, default_value_t = 500)]
+    pub limit: usize,
+
+    /// Emit JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Executes the parsed CLI command.
 ///
 /// # Errors
@@ -681,8 +696,13 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 write_space: cli.write_space,
                 readonly: cli.readonly,
                 embed_url: cli.embed_url,
+                embed_model: Some(cli.embed_model),
                 rerank_url: cli.rerank_url,
+                rerank_model: cli.rerank_model,
                 memory_model_url: cli.memory_model_url,
+                memory_model: Some(cli.memory_model),
+                extract_url: cli.extract_url,
+                extract_model: Some(cli.extract_model),
                 pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
                 http_url: args.http,
                 http_auth: HttpAuth::Bearer,
@@ -779,14 +799,11 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 allow_origins: args.allow_origins,
                 allow_hosts: args.allow_hosts,
             };
-            serve_http_with_security(
-                args.listen,
-                Arc::new(Mutex::new(server)),
-                args.token,
-                health,
-                security,
-            )
-            .await?;
+            let shared = Arc::new(Mutex::new(server));
+            if health.embeddings_enabled && !health.readonly {
+                spawn_background_embedding_backfill(Arc::clone(&shared));
+            }
+            serve_http_with_security(args.listen, shared, args.token, health, security).await?;
         }
         Commands::Ui(args) => {
             let url = format!("http://{}/", args.listen);
@@ -800,14 +817,22 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 allow_origins: args.allow_origins,
                 allow_hosts: args.allow_hosts,
             };
-            serve_http_with_security(
-                args.listen,
-                Arc::new(Mutex::new(server)),
-                args.token,
-                health,
-                security,
-            )
-            .await?;
+            let shared = Arc::new(Mutex::new(server));
+            if health.embeddings_enabled && !health.readonly {
+                spawn_background_embedding_backfill(Arc::clone(&shared));
+            }
+            serve_http_with_security(args.listen, shared, args.token, health, security).await?;
+        }
+        Commands::BackfillEmbeddings(args) => {
+            let report = engine.backfill_embeddings(None, args.limit).await?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Backfilled {} embedding(s) (failed={}, remaining={}).",
+                    report.embedded, report.failed, report.remaining
+                );
+            }
         }
         Commands::Remember(args) => {
             let receipt = engine
@@ -839,6 +864,14 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                     receipt.slot_key,
                     receipt.superseded_fact_ids.len()
                 );
+                if engine.has_embeddings()
+                    && receipt.fact.status == crate::types::FactStatus::Active
+                    && !receipt.embedded
+                {
+                    eprintln!(
+                        "warning: saved without an embedding vector (check that the embedding server is running and configured with -ub >= 2048)"
+                    );
+                }
             }
         }
         Commands::Recall(args) => {
@@ -1405,6 +1438,65 @@ fn read_optional_hook_stdin() -> HookStdinPayload {
         text: Some(trimmed.to_owned()),
         ..HookStdinPayload::default()
     })
+}
+
+/// Non-blocking startup backfill that embeds up to 500 pre-existing active facts saved before
+/// `--embed-url` was connected. Releases the server lock around every HTTP request and aborts
+/// cleanly if the embedding endpoint is unreachable.
+fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let (client, pending) = {
+            let guard = server.lock().await;
+            let engine = guard.engine();
+            let Some(client) = engine.embed_client().cloned() else {
+                return;
+            };
+            let Ok((items, _)) = engine.list_facts_missing_embeddings(None, 500) else {
+                return;
+            };
+            (client, items)
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut backfilled = 0_usize;
+        let mut consecutive_failures = 0_usize;
+        for item in pending {
+            match client.embed(&item.text).await {
+                Ok(vec) => {
+                    consecutive_failures = 0;
+                    let guard = server.lock().await;
+                    if guard
+                        .engine()
+                        .save_fact_embedding(
+                            &item.fact_id,
+                            &item.space,
+                            client.model(),
+                            &vec,
+                            now_unix_secs(),
+                        )
+                        .is_ok()
+                    {
+                        backfilled += 1;
+                    }
+                }
+                Err(err) => {
+                    consecutive_failures += 1;
+                    tracing::warn!(
+                        "background embedding backfill failed for {}: {err}",
+                        item.fact_id
+                    );
+                    if consecutive_failures >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+        if backfilled > 0 {
+            tracing::info!("background embedding backfill completed for {backfilled} fact(s)");
+        }
+    });
 }
 
 #[cfg(test)]

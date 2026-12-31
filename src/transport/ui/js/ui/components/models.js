@@ -61,7 +61,7 @@ export function ModelsPill({ onClick }) {
     title=${`Local models — ${summary}`}
   >
     <span class="lamp" data-tone=${tone}></span>
-    <span>${ready}/${total} models</span>
+    <span>${ready}/${total}<span class="models-pill-unit"> models</span></span>
   </a>`;
 }
 

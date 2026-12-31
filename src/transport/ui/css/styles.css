@@ -274,6 +274,11 @@ kbd {
 .models-pill:hover, .models-pill[aria-current="page"] { color: var(--ink); background: var(--wash); }
 .models-pill[data-tone="bad"] { color: var(--bad); }
 .models-pill[data-tone="warn"] { color: var(--amber); }
+@media (max-width: 1360px) {
+  .bar > .seg { position: static; transform: none; margin: 0 auto; }
+  .bar-end { margin-left: 0; }
+}
+@media (max-width: 1280px) { .models-pill-unit { display: none; } }
 @media (max-width: 960px) { .models-pill { display: none; } }
 
 .switcher {

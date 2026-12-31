@@ -9,8 +9,23 @@ OpenSecond Memory ships both a zero-dependency standalone binary UI (`opensecond
 
 ## 1. Install
 
+> **Note:** `@opensecond/memory-client` and `@opensecond/memory-ui` are currently workspace packages inside this repository (`packages/memory-client` and `packages/memory-ui`) while npm publishing is being finalized.
+
+Inside a workspace or checkout of this repo:
+
 ```bash
-pnpm add @opensecond/memory-client @opensecond/memory-ui
+pnpm install
+```
+
+Or reference the package paths directly from your `package.json`:
+
+```json
+{
+  "dependencies": {
+    "@opensecond/memory-client": "file:../memory/packages/memory-client",
+    "@opensecond/memory-ui": "file:../memory/packages/memory-ui"
+  }
+}
 ```
 
 > **React / Next.js / Vite apps:** import from `@opensecond/memory-ui/react`.  
@@ -102,6 +117,7 @@ export function WorkspaceMemoryTab({ token }: { token: string }) {
 | `<MemoryDigests />` | Consolidated L1/L2 memory digests |
 | `<MemoryRules />` | Standing and trial lessons |
 | `<MemoryEnginePanel />` | Plug-and-play pipeline stage controls (`On` / `Watch` / `Off`) |
+| `<MemoryModelsPanel />` | Live local model health checklist (`Embeddings`, `Reranker`, `Cognitive Memory 4B`) |
 | `<MemoryConnectPanel />` | MCP setup snippets for coding agents |
 | `<MemoryHistoryPanel />` | Belief-revision audit timeline |
 | `<MemorySpaceSwitcher />` | Space scope selector |
@@ -182,10 +198,10 @@ When hosting `@opensecond/memory-ui` on a different origin than `opensecond-memo
 
 ```bash
 opensecond-memory serve \
-  --port 8742 \
+  --listen 127.0.0.1:8742 \
   --allow-origin https://app.example.com \
   --allow-host memory.example.com \
-  --auth-token "$MEMORY_TOKEN"
+  --token "$MEMORY_TOKEN"
 ```
 
 - Explicit origins enable `CORS` preflight (`OPTIONS`) and `Access-Control-Allow-Origin` headers.

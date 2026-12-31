@@ -288,3 +288,31 @@ fn cli_end_to_end_smoke_and_setup_snippets() {
     assert!(claude_hooks_json["hooks"]["SessionStart"].is_array());
     assert!(claude_hooks_json["hooks"]["UserPromptSubmit"].is_array());
 }
+
+#[test]
+fn memory_model_url_without_embed_url_does_not_panic_on_rustls() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("standalone-4b.db");
+    let db_str = db.to_str().unwrap();
+
+    // Passing `--memory-model-url` alone (exact Hugging Face card invocation, without `--embed-url`)
+    // must initialize cleanly without panicking on a missing rustls crypto provider.
+    let out = Command::new(BIN)
+        .args([
+            "--db",
+            db_str,
+            "--memory-model-url",
+            "http://127.0.0.1:18997",
+            "--memory-model",
+            "opensecond-memory-4b-v1",
+            "stats",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stats with --memory-model-url panicked or failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

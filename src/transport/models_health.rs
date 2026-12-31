@@ -146,7 +146,7 @@ const EMBEDDINGS_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     download_url: "https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF/resolve/main/embeddinggemma-300M-Q8_0.gguf",
     repo_url: "https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF",
     install_command: "curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh -s -- --models embeddings",
-    run_command: "llama-server -m ~/.opensecond-memory/models/embeddinggemma-300M-Q8_0.gguf --embedding --pooling mean --host 127.0.0.1 --port 8795",
+    run_command: "llama-server -m ~/.opensecond-memory/models/embeddinggemma-300M-Q8_0.gguf --embedding --pooling mean -c 8192 -b 2048 -ub 2048 --parallel 4 --host 127.0.0.1 --port 8795",
     cli_flag: "--embed-url http://127.0.0.1:8795/v1/embeddings --embed-model embeddinggemma-300M",
 };
 
@@ -161,7 +161,7 @@ const RERANKER_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     download_url: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/main/bge-reranker-v2-m3-Q8_0.gguf",
     repo_url: "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF",
     install_command: "curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh -s -- --models reranker",
-    run_command: "llama-server -m ~/.opensecond-memory/models/bge-reranker-v2-m3-Q8_0.gguf --alias bge-reranker-v2-m3 --reranking --pooling rank --host 127.0.0.1 --port 18996",
+    run_command: "llama-server -m ~/.opensecond-memory/models/bge-reranker-v2-m3-Q8_0.gguf --alias bge-reranker-v2-m3 --reranking --pooling rank -ngl 99 -c 16384 -b 4096 -ub 4096 --parallel 4 --no-webui --host 127.0.0.1 --port 18996",
     cli_flag: "--rerank-url http://127.0.0.1:18996 --rerank-model bge-reranker-v2-m3",
 };
 
@@ -176,7 +176,7 @@ const MEMORY_MODEL_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     download_url: "https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF/resolve/main/opensecond-memory-4b-v1-Q4_K_M.gguf",
     repo_url: "https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF",
     install_command: "curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh -s -- --models memory-4b",
-    run_command: "llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on --jinja --host 127.0.0.1 --port 18997",
+    run_command: "llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on -ctk q8_0 -ctv q8_0 -np 1 --no-webui --jinja --host 127.0.0.1 --port 18997",
     cli_flag: "--memory-model-url http://127.0.0.1:18997 --memory-model opensecond-memory-4b-v1",
 };
 
@@ -191,7 +191,7 @@ const EXTRACTOR_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     download_url: "https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF/resolve/main/opensecond-memory-4b-v1-Q4_K_M.gguf",
     repo_url: "https://huggingface.co/opensecond/opensecond-memory-4b-v1-GGUF",
     install_command: "curl -fsSL https://raw.githubusercontent.com/opensecond/memory/main/install.sh | sh -s -- --models memory-4b",
-    run_command: "llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on --jinja --host 127.0.0.1 --port 18997",
+    run_command: "llama-server -m ~/.opensecond-memory/models/opensecond-memory-4b-v1-Q4_K_M.gguf --alias opensecond-memory-4b-v1 -ngl 99 -c 8192 -fa on -ctk q8_0 -ctv q8_0 -np 1 --no-webui --jinja --host 127.0.0.1 --port 18997",
     cli_flag: "--extract-url http://127.0.0.1:18997 --extract-model opensecond-memory-4b-v1",
 };
 

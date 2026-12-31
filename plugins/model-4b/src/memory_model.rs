@@ -19,8 +19,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::Once;
 
 use serde::{Deserialize, Serialize};
+
+static INSTALL_CRYPTO: Once = Once::new();
+
+fn ensure_crypto_provider() {
+    INSTALL_CRYPTO.call_once(|| {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
 
 use crate::consolidator::{
     ConsolidationOutput, compile_rollups_from_episodes, consolidate_facts_deterministic,
@@ -220,6 +230,7 @@ impl HttpMemoryModel {
     ///
     /// Returns [`MemoryError::InvalidInput`] if `base_url` or `model` is empty.
     pub fn new(cfg: MemoryModelConfig) -> Result<Self, MemoryError> {
+        ensure_crypto_provider();
         let trimmed = cfg.base_url.trim().trim_end_matches('/');
         let model = cfg.model.trim();
         if trimmed.is_empty() || model.is_empty() {

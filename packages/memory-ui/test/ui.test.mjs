@@ -117,3 +117,12 @@ test('react adapter declares matching exports and zero runtime globals', () => {
     assert.ok(reactDts.includes(symbol), `react.d.ts must declare ${symbol}`);
   }
 });
+
+test('Digests page imports fullDate from @opensecond/memory-client/lib', () => {
+  const src = fs.readFileSync(path.join(pkgRoot, 'src/pages/memories.js'), 'utf8');
+  assert.match(
+    src,
+    /import\s*\{[^}]*\bfullDate\b[^}]*\}\s*from\s*['"]@opensecond\/memory-client\/lib['"]/,
+    'pages/memories.js must import fullDate used by Digests Entry timestamps',
+  );
+});
