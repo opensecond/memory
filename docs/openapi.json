@@ -7,6 +7,10 @@
   },
   "paths": {
     "/health": { "get": { "summary": "Server health & capabilities summary", "responses": { "200": { "description": "OK" } } } },
+    "/api/switch": {
+      "get": { "summary": "Read global memory on/off switch state", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Toggle global memory on/off switch for all apps", "responses": { "200": { "description": "OK" } } }
+    },
     "/metrics": { "get": { "summary": "Prometheus text/plain 0.0.4 metrics exposition", "responses": { "200": { "description": "OK" } } } },
     "/api/v1/capabilities": { "get": { "summary": "Runtime Lite vs Enterprise feature probe", "responses": { "200": { "description": "OK" } } } },
     "/mcp": { "post": { "summary": "Streamable HTTP MCP endpoint", "responses": { "200": { "description": "JSON-RPC reply" } } } },

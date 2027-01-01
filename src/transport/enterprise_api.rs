@@ -31,12 +31,14 @@ use opensecond_memory_plugin_faq_qa::{FaqCatalog, FaqEntry};
 use opensecond_memory_plugin_personalization::PersonalizationEngine;
 use opensecond_memory_plugin_privacy_redact::PrivacyQueue;
 use opensecond_memory_plugin_rag_chat::{
-    DEFAULT_MMR_LAMBDA, EvidenceCandidate, build_grounded_answer, parse_space_model,
-    select_mmr_with_relaxation, to_openai_chat_completion,
+    DEFAULT_MMR_LAMBDA, EvidenceCandidate, GroundedAnswer, build_grounded_answer,
+    parse_space_model, select_mmr_with_relaxation, to_openai_chat_completion,
 };
 use opensecond_memory_plugin_wiki::{WikiPage, WikiStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::mcp::MEMORY_OFF_TOOL_TEXT;
 
 use super::embed::{DEFAULT_EMBED_TTL_SECS, EmbedChannelConfig, mint_embed_session};
 use super::http::{HttpState, check_auth, unauthorized};
@@ -214,6 +216,11 @@ const fn default_min_score() -> f64 {
     0.35
 }
 
+async fn is_memory_enabled(state: &HttpState) -> bool {
+    let guard = state.server.lock().await;
+    matches!(guard.engine().is_memory_enabled(), Ok(true))
+}
+
 async fn faq_search_handler(
     State(state): State<HttpState>,
     headers: HeaderMap,
@@ -221,6 +228,17 @@ async fn faq_search_handler(
 ) -> Response {
     if !check_auth(&headers, state.auth_token.as_ref()) {
         return unauthorized();
+    }
+    if !is_memory_enabled(&state).await {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "hits": [],
+                "memory_enabled": false,
+                "message": MEMORY_OFF_TOOL_TEXT,
+            })),
+        )
+            .into_response();
     }
     let hits = state
         .enterprise
@@ -449,6 +467,16 @@ async fn privacy_enqueue_handler(
     if !check_auth(&headers, state.auth_token.as_ref()) {
         return unauthorized();
     }
+    if !is_memory_enabled(&state).await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": MEMORY_OFF_TOOL_TEXT,
+                "memory_enabled": false,
+            })),
+        )
+            .into_response();
+    }
     let item = state.enterprise.privacy.enqueue(
         req.id,
         req.space,
@@ -557,12 +585,26 @@ async fn rag_chat_stream_handler(
     if !check_auth(&headers, state.auth_token.as_ref()) {
         return unauthorized();
     }
-    let selected = collect_grounded_evidence(&state, &req.space, &req.query, req.limit).await;
-    let grounded = build_grounded_answer(&req.query, &selected, 2_400);
-    state.metrics.observe_recall(5);
+    let (evidence_count, grounded) = if is_memory_enabled(&state).await {
+        let selected = collect_grounded_evidence(&state, &req.space, &req.query, req.limit).await;
+        let count = selected.len();
+        let ans = build_grounded_answer(&req.query, &selected, 2_400);
+        state.metrics.observe_recall(5);
+        (count, ans)
+    } else {
+        (
+            0,
+            GroundedAnswer {
+                answer: MEMORY_OFF_TOOL_TEXT.to_owned(),
+                citations: Vec::new(),
+                follow_ups: Vec::new(),
+                abstained: true,
+            },
+        )
+    };
 
     let mut sse = String::new();
-    let stage_ev = json!({ "stage": "recall", "evidence_count": selected.len() });
+    let stage_ev = json!({ "stage": "recall", "evidence_count": evidence_count });
     let citations_ev = json!({ "citations": grounded.citations });
     let delta_ev = json!({ "delta": grounded.answer });
     let follow_ev = json!({ "follow_ups": grounded.follow_ups, "abstained": grounded.abstained });
@@ -610,8 +652,17 @@ async fn openai_chat_completions_handler(
         .rev()
         .find(|m| m.role == "user")
         .map_or("", |m| m.content.as_str());
-    let selected = collect_grounded_evidence(&state, space, query, 8).await;
-    let grounded = build_grounded_answer(query, &selected, 2_400);
+    let grounded = if is_memory_enabled(&state).await {
+        let selected = collect_grounded_evidence(&state, space, query, 8).await;
+        build_grounded_answer(query, &selected, 2_400)
+    } else {
+        GroundedAnswer {
+            answer: MEMORY_OFF_TOOL_TEXT.to_owned(),
+            citations: Vec::new(),
+            follow_ups: Vec::new(),
+            abstained: true,
+        }
+    };
     let now = current_unix_secs();
     let body =
         to_openai_chat_completion(&format!("chatcmpl-osm-{now}"), &req.model, now, &grounded);

@@ -116,16 +116,18 @@ pub fn redact_text(input: &str, policy: RedactionPolicy) -> RedactionResult {
     }
 }
 
-/// 3-level hierarchical Memory Governance switch (`Workspace -> Agent/App -> User`).
+/// 3-level hierarchical Memory Governance policy overlay (`Workspace -> Agent/App -> User`).
 ///
-/// Memory recording/injection is enabled ONLY if all three levels permit it.
+/// The persisted global `memory_enabled` flag in `memory_meta` is the single master switch; this
+/// overlay never acts as an independent second switch and only further restricts recording/lookup
+/// when evaluated via [`Self::is_effective_with_global`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryGovernanceSwitch {
-    /// Tenant/workspace-wide master switch.
+    /// Tenant/workspace-wide policy flag.
     pub workspace_enabled: bool,
-    /// Agent or application-level switch.
+    /// Agent or application-level policy flag.
     pub agent_enabled: bool,
-    /// End-user personal opt-in/out switch.
+    /// End-user personal opt-in/out policy flag.
     pub user_enabled: bool,
 }
 
@@ -140,10 +142,27 @@ impl Default for MemoryGovernanceSwitch {
 }
 
 impl MemoryGovernanceSwitch {
+    /// Builds a governance view mirrored directly from the single global `memory_enabled` flag.
+    #[must_use]
+    pub const fn from_global(memory_enabled: bool) -> Self {
+        Self {
+            workspace_enabled: memory_enabled,
+            agent_enabled: memory_enabled,
+            user_enabled: memory_enabled,
+        }
+    }
+
     /// Returns `true` iff workspace, agent, and user all permit personal memory.
     #[must_use]
     pub const fn is_effective(&self) -> bool {
         self.workspace_enabled && self.agent_enabled && self.user_enabled
+    }
+
+    /// Returns `true` iff the single persisted global memory switch AND all hierarchical levels
+    /// permit memory saving/lookup.
+    #[must_use]
+    pub const fn is_effective_with_global(&self, global_memory_enabled: bool) -> bool {
+        global_memory_enabled && self.is_effective()
     }
 }
 
