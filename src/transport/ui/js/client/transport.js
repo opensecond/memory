@@ -194,5 +194,7 @@ export function createMemoryClient(transportOrOptions = {}) {
       req(space ? `rollups?space=${encodeURIComponent(space)}` : 'rollups', undefined, opts),
     consolidate: (payload, opts) => req('consolidate', payload, opts),
     setup: (opts) => req('setup', undefined, opts),
+    getSwitch: (opts) => req('switch', undefined, opts),
+    setSwitch: (enabled, opts) => req('switch', { enabled: Boolean(enabled) }, opts),
   };
 }

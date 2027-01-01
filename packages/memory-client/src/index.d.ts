@@ -43,6 +43,7 @@ export interface HealthInfo {
   service: string;
   version: string;
   readonly: boolean;
+  memory_enabled?: boolean;
   allowed_spaces: string[] | null;
   write_space: string;
   multi_space_read: boolean;
@@ -177,7 +178,7 @@ export interface MemoryClient {
   request<T = unknown>(path: string, body?: unknown, opts?: { signal?: AbortSignal }): Promise<T>;
   setToken(value: string): void;
   health(opts?: { signal?: AbortSignal }): Promise<HealthInfo>;
-  pulse(opts?: { signal?: AbortSignal }): Promise<{ stamp: string; used: Array<{ id: string; at: number }> }>;
+  pulse(opts?: { signal?: AbortSignal }): Promise<{ stamp: string; used: Array<{ id: string; at: number }>; memory_enabled?: boolean }>;
   overview(space?: string, opts?: { signal?: AbortSignal }): Promise<{
     health: HealthInfo;
     auth_required: boolean;
@@ -216,6 +217,8 @@ export interface MemoryClient {
   rollups(space?: string, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   consolidate(payload: { space?: string; dry_run?: boolean }, opts?: { signal?: AbortSignal }): Promise<{ living_rollups: number }>;
   setup(opts?: { signal?: AbortSignal }): Promise<{ mcp_url: string; clients: Array<{ id: string; label: string; hint: string; snippet: string }> }>;
+  getSwitch(opts?: { signal?: AbortSignal }): Promise<{ enabled: boolean }>;
+  setSwitch(enabled: boolean, opts?: { signal?: AbortSignal }): Promise<{ enabled: boolean }>;
 }
 
 export interface MemoryRoute {
@@ -303,6 +306,7 @@ export function count(n: number, word: string): string;
 export function shownMemories(state: MemoryStoreState): EnrichedMemory[];
 export function shownLessons(state: MemoryStoreState): unknown[];
 export function canWrite(state: MemoryStoreState): boolean;
+export function isMemoryEnabled(state: MemoryStoreState): boolean;
 export function homeSpace(state: MemoryStoreState): string;
 export function questions(state: MemoryStoreState): unknown[];
 export function shallowEqual(a: unknown, b: unknown): boolean;

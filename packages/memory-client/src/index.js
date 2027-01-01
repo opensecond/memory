@@ -5,6 +5,7 @@ export {
   count,
   createMemoryStore,
   homeSpace,
+  isMemoryEnabled,
   kindOf,
   questions,
   shallowEqual,

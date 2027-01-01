@@ -68,7 +68,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Standalone local-first AI agent memory & MCP server built on a microkernel workspace: belief revision, concept graphs, FSRS-5 forgetting, plug-and-play subsystems, and Space isolation."
+description = "One memory for all your AI apps. Tell one something once, and the others know it."
 repository.workspace = true
 readme = "README.md"
 

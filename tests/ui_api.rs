@@ -901,3 +901,155 @@ async fn subject_without_attribute_keeps_distinct_facts_over_mcp_and_http() {
         "expected Postgres fact in HTTP recall hits, got: {http_hit_values:?}"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn switch_api_pauses_mcp_while_keeping_ui_usable_and_refuses_readonly() {
+    let authed = Studio::start(false, Some("secret")).await;
+    assert_eq!(
+        authed.fetch("/api/switch").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let studio = Studio::open().await;
+    let sw = studio.get("switch").await;
+    assert_eq!(sw["enabled"], true);
+
+    let mcp_call = |base: String, client: reqwest::Client, body: Value| async move {
+        client
+            .post(format!("{base}/mcp"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+
+    let init_on = mcp_call(
+        studio.base.clone(),
+        studio.client.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }),
+    )
+    .await;
+    let intro_on = init_on["result"]["instructions"].as_str().unwrap();
+    assert!(intro_on.contains("call memory_remember"));
+    assert!(intro_on.contains("shop-app billing"));
+
+    studio
+        .post(
+            "facts",
+            json!({
+                "space": "home",
+                "subject": "billing",
+                "attribute": "database",
+                "value": "billing runs on Postgres 17",
+                "authority": "owner",
+            }),
+        )
+        .await;
+    let stamp_before = studio.get("pulse").await["stamp"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let turned_off = studio.post("switch", json!({ "enabled": false })).await;
+    assert_eq!(turned_off["enabled"], false);
+
+    let pulse_off = studio.get("pulse").await;
+    assert_eq!(pulse_off["memory_enabled"], false);
+    assert_ne!(pulse_off["stamp"].as_str().unwrap(), stamp_before);
+
+    let overview_off = studio.get("overview").await;
+    assert_eq!(overview_off["health"]["memory_enabled"], false);
+    let health_off: Value = studio.fetch("/health").await.json().await.unwrap();
+    assert_eq!(health_off["memory_enabled"], false);
+
+    let init_off = mcp_call(
+        studio.base.clone(),
+        studio.client.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }),
+    )
+    .await;
+    let intro_off = init_off["result"]["instructions"].as_str().unwrap();
+    assert!(intro_off.contains("switched it off"));
+    assert!(!intro_off.contains("call memory_remember"));
+
+    let recalled_off = mcp_call(
+        studio.base.clone(),
+        studio.client.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_recall",
+                "arguments": { "query": "billing database" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(recalled_off["result"]["isError"], false);
+    let text = recalled_off["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("switched their memory off"));
+    assert!(!text.contains("Postgres"));
+
+    let facts_off = studio.get("facts?space=home").await;
+    assert_eq!(facts_off["facts"].as_array().unwrap().len(), 1);
+
+    let turned_on = studio.post("switch", json!({ "enabled": true })).await;
+    assert_eq!(turned_on["enabled"], true);
+    let recalled_on = mcp_call(
+        studio.base.clone(),
+        studio.client.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_recall",
+                "arguments": { "query": "billing database" }
+            }
+        }),
+    )
+    .await;
+    let text_on = recalled_on["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text_on.contains("Postgres 17"));
+
+    let ro = Studio::start(true, None).await;
+    assert_eq!(
+        ro.try_post("switch", &json!({ "enabled": false }))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let ro_init = mcp_call(
+        ro.base.clone(),
+        ro.client.clone(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        }),
+    )
+    .await;
+    let ro_intro = ro_init["result"]["instructions"].as_str().unwrap();
+    assert!(ro_intro.contains("memory_recall"));
+    assert!(!ro_intro.contains("memory_remember"));
+}

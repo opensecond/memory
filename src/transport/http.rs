@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -33,6 +33,8 @@ pub struct HealthInfo {
     pub version: &'static str,
     /// Whether the server enforces `--readonly`.
     pub readonly: bool,
+    /// Whether the global memory switch is currently on (`true`) or switched off (`false`).
+    pub memory_enabled: bool,
     /// Allowlisted Spaces (`null` when unrestricted).
     pub allowed_spaces: Option<Vec<String>>,
     /// Default write Space when mutations omit `space`.
@@ -58,6 +60,7 @@ impl HealthInfo {
             service: "opensecond-memory",
             version: env!("CARGO_PKG_VERSION"),
             readonly: engine.policy().is_readonly(),
+            memory_enabled: engine.is_memory_enabled().unwrap_or(true),
             allowed_spaces: engine.policy().allowed_spaces(),
             write_space: engine.policy().write_space().to_owned(),
             multi_space_read: engine.policy().is_multi_space_read(),
@@ -103,6 +106,7 @@ pub(crate) struct HttpState {
     pub(crate) server: Arc<Mutex<McpServer>>,
     pub(crate) auth_token: Option<Arc<String>>,
     pub(crate) health: HealthInfo,
+    pub(crate) memory_enabled_cache: Arc<AtomicBool>,
     pub(crate) session_seq: Arc<AtomicU64>,
     pub(crate) security: Arc<HttpSecurityConfig>,
 }
@@ -129,10 +133,12 @@ pub fn build_router_with_security(
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
         .map(Arc::new);
+    let memory_enabled_cache = Arc::new(AtomicBool::new(health.memory_enabled));
     let state = HttpState {
         server,
         auth_token: cleaned_token,
         health,
+        memory_enabled_cache,
         session_seq: Arc::new(AtomicU64::new(1)),
         security: Arc::new(security),
     };
@@ -352,7 +358,19 @@ fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
 }
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
-    (StatusCode::OK, axum::Json(state.health))
+    let mut health = state.health.clone();
+    let enabled = if let Ok(guard) = state.server.try_lock() {
+        if let Ok(live) = guard.engine().is_memory_enabled() {
+            state.memory_enabled_cache.store(live, Ordering::Relaxed);
+            live
+        } else {
+            state.memory_enabled_cache.load(Ordering::Relaxed)
+        }
+    } else {
+        state.memory_enabled_cache.load(Ordering::Relaxed)
+    };
+    health.memory_enabled = enabled;
+    (StatusCode::OK, axum::Json(health))
 }
 
 pub(crate) fn check_auth(headers: &HeaderMap, expected: Option<&Arc<String>>) -> bool {
