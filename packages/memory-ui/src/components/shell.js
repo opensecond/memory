@@ -42,11 +42,11 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
   return html`
     ${!hideHeader && html`<header class="bar">
       <a class="brand" href=${store.linkTo('start')} onClick=${navClick('start')} aria-label="OpenSecond Memory, home"><${Mark} /><b>OpenSecond Memory</b></a>
+      <${MemorySwitch} />
       <${SpaceSwitcher} />
       <nav class="seg" aria-label="Pages">${TABS.map((tab) => html`
         <a href=${store.linkTo(tab.page)} aria-current=${current(tab)} onClick=${navClick(tab.page)}>${tab.label}</a>`)}</nav>
       <div class="bar-end">
-        <${MemorySwitch} />
         <${ModelsPill} onClick=${navClick('engine')} />
         <button type="button" class="find" onClick=${() => store.openPalette()} aria-label="Find, ask or do"><${Icon} name="search" size=${17} /><span>Find or ask</span><${Keys} keys="mod K" /></button>
         ${writable && html`<button type="button" class="btn remember" onClick=${() => store.compose()}><${Icon} name="plus" size=${17} /><span>Remember</span></button>`}
@@ -55,7 +55,7 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
       </div>
     </header>`}
     ${offline && html`<div class="offline" role="alert"><span class="dot"></span>The memory service stopped answering. This page reconnects by itself.<button type="button" class="btn line small" onClick=${() => store.load()}>Try now</button></div>`}
-    ${!offline && !memoryEnabled && html`<div class="paused-band" role="status" aria-live="polite"><span class="dot"></span><span>Memory is off in every app. Nothing is saved or looked up — your memories stay where they are.</span>${writable && html`<button type="button" class="btn line small" onClick=${() => store.actions.setMemoryEnabled(true)}>Switch on</button>`}</div>`}
+    ${!offline && !memoryEnabled && html`<div class="paused-band" role="status"><span class="dot"></span><p><b>Memory is off in every app.</b> <span class="more">Nothing is saved or looked up.</span> Your memories stay where they are.</p>${writable && html`<button type="button" class="btn line small" onClick=${() => store.actions.setMemoryEnabled(true)}>Switch on</button>`}</div>`}
     ${children}
     ${!hideHeader && html`<nav class="tabs" aria-label="Pages">
       ${TABS.slice(0, 2).map((tab) => html`<${Tab} ...${tab} href=${store.linkTo(tab.page)} onClick=${navClick(tab.page)} current=${current(tab)} />`)}
@@ -88,23 +88,19 @@ function MemorySwitch() {
       setBusy(false);
     }
   };
-  const tip = writable
-    ? (on ? 'Memory is on for all apps. Click to switch off.' : 'Memory is off for all apps. Click to switch on.')
-    : 'This memory is open for reading only.';
+  const tip = !writable ? 'This memory is open for reading only' : on ? 'Switch memory off in every app' : 'Switch memory on again';
+  // The name stays the same and aria-checked says the rest. The styles read it too: Preact keeps `false` there, but not on data-*.
   return html`<button
     type="button"
     class="mem-switch"
     role="switch"
     aria-checked=${on}
-    aria-label=${tip}
+    aria-label="Memory in every app"
     title=${tip}
-    disabled=${!writable || busy}
-    data-on=${on}
+    disabled=${!writable}
+    aria-busy=${busy ? 'true' : undefined}
     onClick=${toggle}
-  >
-    <span class="mem-switch-track" aria-hidden="true"><span class="mem-switch-thumb"></span></span>
-    <span class="mem-switch-label">${on ? 'Memory' : 'Off'}</span>
-  </button>`;
+  ><span class="track"><span class="thumb"></span></span><span class="state" aria-hidden="true">${on ? 'On' : 'Off'}</span></button>`;
 }
 
 function ThemeButton() {

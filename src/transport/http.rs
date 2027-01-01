@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::Router;
 use axum::extract::{Request, State};
@@ -106,6 +106,7 @@ pub(crate) struct HttpState {
     pub(crate) server: Arc<Mutex<McpServer>>,
     pub(crate) auth_token: Option<Arc<String>>,
     pub(crate) health: HealthInfo,
+    pub(crate) memory_enabled_cache: Arc<AtomicBool>,
     pub(crate) session_seq: Arc<AtomicU64>,
     pub(crate) security: Arc<HttpSecurityConfig>,
     pub(crate) metrics: Arc<opensecond_memory_telemetry::MetricsRegistry>,
@@ -134,10 +135,12 @@ pub fn build_router_with_security(
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
         .map(Arc::new);
+    let memory_enabled_cache = Arc::new(AtomicBool::new(health.memory_enabled));
     let state = HttpState {
         server,
         auth_token: cleaned_token,
         health,
+        memory_enabled_cache,
         session_seq: Arc::new(AtomicU64::new(1)),
         security: Arc::new(security),
         metrics: Arc::new(opensecond_memory_telemetry::MetricsRegistry::new()),
@@ -363,9 +366,17 @@ fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
     let mut health = state.health.clone();
-    let guard = state.server.lock().await;
-    health.memory_enabled = guard.engine().is_memory_enabled().unwrap_or(true);
-    drop(guard);
+    let enabled = if let Ok(guard) = state.server.try_lock() {
+        if let Ok(live) = guard.engine().is_memory_enabled() {
+            state.memory_enabled_cache.store(live, Ordering::Relaxed);
+            live
+        } else {
+            state.memory_enabled_cache.load(Ordering::Relaxed)
+        }
+    } else {
+        state.memory_enabled_cache.load(Ordering::Relaxed)
+    };
+    health.memory_enabled = enabled;
     (StatusCode::OK, axum::Json(health))
 }
 

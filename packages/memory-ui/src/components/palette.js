@@ -28,7 +28,7 @@ function buildCommands(store) {
     canWrite(s) && {
       key: 'switch',
       icon: 'lock',
-      label: isMemoryEnabled(s) ? 'Switch memory off for all apps' : 'Switch memory on for all apps',
+      label: isMemoryEnabled(s) ? 'Switch memory off in every app' : 'Switch memory on again',
       words: 'pause stop resume toggle off on privacy apps',
       run: () => { close(); store.actions.setMemoryEnabled(!isMemoryEnabled(s)); },
     },

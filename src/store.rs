@@ -4027,7 +4027,6 @@ impl MemoryEngine {
             .db()
     }
 
-    /// Returns a short fingerprint that changes whenever facts, links, or lessons in any
     /// Returns whether memory is currently switched on in the database (`memory_meta`).
     ///
     /// Reads directly from SQLite on every call so changes made by another process (e.g.

@@ -168,8 +168,10 @@ test('setMemoryEnabled toggles the global switch and updates isMemoryEnabled', a
   await store.actions.setMemoryEnabled(false);
   assert.equal(isMemoryEnabled(store.get()), false);
   assert.ok(transport.calls.some((c) => c.path === 'switch' && c.method === 'POST' && c.body?.enabled === false));
+  assert.equal(store.get().toasts.length, 0, 'the band already says it');
 
   await store.actions.setMemoryEnabled(true);
   assert.equal(isMemoryEnabled(store.get()), true);
+  assert.match(store.get().toasts[0].text, /on again.*tell your AI/);
   store.dispose();
 });

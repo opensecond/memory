@@ -707,11 +707,8 @@ export function createMemoryStore(client, options = {}) {
           health: s.health ? { ...s.health, memory_enabled: on } : s.health,
         }));
         await load();
-        toast({
-          text: on
-            ? 'Memory is on. Your apps can save and look up again.'
-            : 'Memory is off for all apps. Nothing is saved or looked up.',
-        });
+        // The band says it when the memory is off, so only "on" needs a word.
+        if (on) toast({ text: 'Memory is on again. In chats that are already open, tell your AI.' });
         return on;
       }),
 

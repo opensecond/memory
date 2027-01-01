@@ -835,7 +835,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             if flags.json {
                 println!("{}", serde_json::json!({ "enabled": true }));
             } else {
-                println!("Memory is on. Your apps can save and look up memories again.");
+                println!(
+                    "Memory is on. Your apps can save and look up again. In chats that are already open, tell your AI."
+                );
             }
         }
         Commands::Mcp => {
@@ -1542,7 +1544,7 @@ fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
         let (client, pending) = {
             let guard = server.lock().await;
             let engine = guard.engine();
-            if !engine.is_memory_enabled().unwrap_or(true) {
+            if !matches!(engine.is_memory_enabled(), Ok(true)) {
                 return;
             }
             let Some(client) = engine.embed_client().cloned() else {

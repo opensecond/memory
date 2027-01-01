@@ -8,6 +8,7 @@
 //! as `/mcp`.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use axum::Router;
@@ -175,7 +176,14 @@ async fn overview_handler(
 
     let manifest = engine.pipeline_manifest();
     let mut health = state.health.clone();
-    health.memory_enabled = engine.is_memory_enabled().unwrap_or(true);
+    let memory_enabled = match engine.is_memory_enabled() {
+        Ok(live) => {
+            state.memory_enabled_cache.store(live, Ordering::Relaxed);
+            live
+        }
+        Err(err) => return api_error(&err),
+    };
+    health.memory_enabled = memory_enabled;
     let resp = json!({
         "health": health,
         "auth_required": state.auth_token.is_some(),
@@ -214,6 +222,9 @@ async fn pulse_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
         .and_then(|stamp| Ok((stamp, used?, enabled?)))
     {
         Ok((stamp, used, memory_enabled)) => {
+            state
+                .memory_enabled_cache
+                .store(memory_enabled, Ordering::Relaxed);
             let used: Vec<Value> = used
                 .into_iter()
                 .map(|(id, at)| json!({ "id": id, "at": at }))
@@ -1156,7 +1167,10 @@ async fn get_switch_handler(State(state): State<HttpState>, headers: HeaderMap) 
     }
     let guard = state.server.lock().await;
     match guard.engine().is_memory_enabled() {
-        Ok(enabled) => (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response(),
+        Ok(enabled) => {
+            state.memory_enabled_cache.store(enabled, Ordering::Relaxed);
+            (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response()
+        }
         Err(err) => api_error(&err),
     }
 }
@@ -1171,7 +1185,10 @@ async fn set_switch_handler(
     }
     let guard = state.server.lock().await;
     match guard.engine().set_memory_enabled(body.enabled) {
-        Ok(enabled) => (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response(),
+        Ok(enabled) => {
+            state.memory_enabled_cache.store(enabled, Ordering::Relaxed);
+            (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response()
+        }
         Err(err) => api_error(&err),
     }
 }
