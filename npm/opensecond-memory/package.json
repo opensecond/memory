@@ -1,6 +1,6 @@
 {
   "name": "@opensecond/memory",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "One memory for all your AI apps. Tell one something once, and the others know it.",
   "type": "module",
   "license": "(MIT OR Apache-2.0)",
