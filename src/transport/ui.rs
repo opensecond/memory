@@ -74,6 +74,10 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         .route("/api/rollups", get(rollups_handler))
         .route("/api/consolidate", post(consolidate_handler))
         .route("/api/setup", get(setup_handler))
+        .route(
+            "/api/switch",
+            get(get_switch_handler).post(set_switch_handler),
+        )
 }
 
 fn api_error(err: &MemoryError) -> Response {
@@ -82,6 +86,7 @@ fn api_error(err: &MemoryError) -> Response {
         | MemoryError::SpaceForbidden { .. }
         | MemoryError::CrossSpaceDenied { .. }
         | MemoryError::PermissionDenied(_) => StatusCode::FORBIDDEN,
+        MemoryError::MemoryOff => StatusCode::SERVICE_UNAVAILABLE,
         MemoryError::InvalidSpace(_) | MemoryError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         MemoryError::Conflict(_) => StatusCode::CONFLICT,
         MemoryError::NotFound(_) => StatusCode::NOT_FOUND,
@@ -169,8 +174,10 @@ async fn overview_handler(
     fading_items.truncate(20);
 
     let manifest = engine.pipeline_manifest();
+    let mut health = state.health.clone();
+    health.memory_enabled = engine.is_memory_enabled().unwrap_or(true);
     let resp = json!({
-        "health": state.health,
+        "health": health,
         "auth_required": state.auth_token.is_some(),
         "spaces": spaces,
         "totals": {
@@ -201,15 +208,23 @@ async fn pulse_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
     let guard = state.server.lock().await;
     let engine = guard.engine();
     let used = engine.recalled_since(now_unix_secs() - PULSE_WINDOW_SECS, 24);
-    match engine.change_stamp().and_then(|stamp| Ok((stamp, used?))) {
-        Ok((stamp, used)) => {
+    let enabled = engine.is_memory_enabled();
+    match engine
+        .change_stamp()
+        .and_then(|stamp| Ok((stamp, used?, enabled?)))
+    {
+        Ok((stamp, used, memory_enabled)) => {
             let used: Vec<Value> = used
                 .into_iter()
                 .map(|(id, at)| json!({ "id": id, "at": at }))
                 .collect();
             (
                 StatusCode::OK,
-                axum::Json(json!({ "stamp": stamp, "used": used })),
+                axum::Json(json!({
+                    "stamp": stamp,
+                    "used": used,
+                    "memory_enabled": memory_enabled,
+                })),
             )
                 .into_response()
         }
@@ -1128,4 +1143,35 @@ async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
         axum::Json(json!({ "mcp_url": http_url, "clients": snippets })),
     )
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct SwitchBody {
+    enabled: bool,
+}
+
+async fn get_switch_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard.engine().is_memory_enabled() {
+        Ok(enabled) => (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+async fn set_switch_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<SwitchBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard.engine().set_memory_enabled(body.enabled) {
+        Ok(enabled) => (StatusCode::OK, axum::Json(json!({ "enabled": enabled }))).into_response(),
+        Err(err) => api_error(&err),
+    }
 }

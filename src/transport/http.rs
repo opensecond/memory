@@ -33,6 +33,8 @@ pub struct HealthInfo {
     pub version: &'static str,
     /// Whether the server enforces `--readonly`.
     pub readonly: bool,
+    /// Whether the global memory switch is currently on (`true`) or switched off (`false`).
+    pub memory_enabled: bool,
     /// Allowlisted Spaces (`null` when unrestricted).
     pub allowed_spaces: Option<Vec<String>>,
     /// Default write Space when mutations omit `space`.
@@ -58,6 +60,7 @@ impl HealthInfo {
             service: "opensecond-memory",
             version: env!("CARGO_PKG_VERSION"),
             readonly: engine.policy().is_readonly(),
+            memory_enabled: engine.is_memory_enabled().unwrap_or(true),
             allowed_spaces: engine.policy().allowed_spaces(),
             write_space: engine.policy().write_space().to_owned(),
             multi_space_read: engine.policy().is_multi_space_read(),
@@ -359,7 +362,11 @@ fn attach_cors_headers(resp: &mut Response, origin: Option<&str>) {
 }
 
 async fn health_handler(State(state): State<HttpState>) -> impl IntoResponse {
-    (StatusCode::OK, axum::Json(state.health))
+    let mut health = state.health.clone();
+    let guard = state.server.lock().await;
+    health.memory_enabled = guard.engine().is_memory_enabled().unwrap_or(true);
+    drop(guard);
+    (StatusCode::OK, axum::Json(health))
 }
 
 async fn metrics_handler(State(state): State<HttpState>, headers: HeaderMap) -> Response {

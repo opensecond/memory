@@ -63,6 +63,7 @@ impl<T> SqliteResultExt<T> for Result<T, rusqlite::Error> {
 /// Most facts one listing returns per Space.
 pub const MAX_LISTED_FACTS: usize = 5_000;
 
+const MEMORY_ENABLED_META_KEY: &str = "memory_enabled";
 const MAX_AUTO_REINFORCE: usize = 5;
 const DEFAULT_MAX_PROFILE_TOKENS: usize = 1500;
 
@@ -4027,13 +4028,63 @@ impl MemoryEngine {
     }
 
     /// Returns a short fingerprint that changes whenever facts, links, or lessons in any
-    /// visible Space change, so clients can poll cheaply before reloading.
+    /// Returns whether memory is currently switched on in the database (`memory_meta`).
+    ///
+    /// Reads directly from SQLite on every call so changes made by another process (e.g.
+    /// `opensecond-memory off` / `on` or the Web UI) take effect immediately in all open apps.
+    /// Defaults to `true` when no flag has been stored yet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Storage`] on SQLite query failure.
+    pub fn is_memory_enabled(&self) -> Result<bool, MemoryError> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM memory_meta WHERE key = ?1",
+                [MEMORY_ENABLED_META_KEY],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?;
+        Ok(!matches!(
+            raw.as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "FALSE" | "OFF")
+        ))
+    }
+
+    /// Persists the global memory switch (`on` / `off`) in `memory_meta`.
+    ///
+    /// Refused when the engine is opened with `--readonly`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::ReadOnly`] in read-only mode or [`MemoryError::Storage`] on SQLite
+    /// failure.
+    pub fn set_memory_enabled(&self, enabled: bool) -> Result<bool, MemoryError> {
+        if self.policy.is_readonly() {
+            return Err(MemoryError::ReadOnly);
+        }
+        let val = if enabled { "1" } else { "0" };
+        self.conn
+            .execute(
+                "INSERT INTO memory_meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![MEMORY_ENABLED_META_KEY, val],
+            )
+            .db()?;
+        Ok(enabled)
+    }
+
+    /// Returns a compact fingerprint that changes whenever facts, edges, lessons, or the global
+    /// memory switch change, so clients can poll cheaply before reloading.
     ///
     /// # Errors
     ///
     /// Returns [`MemoryError::Storage`] on SQLite query failure.
     pub fn change_stamp(&self) -> Result<String, MemoryError> {
         let mut hasher = DefaultHasher::new();
+        self.is_memory_enabled()?.hash(&mut hasher);
         for space in self.visible_spaces()? {
             let counters: [i64; 6] = self
                 .conn

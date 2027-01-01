@@ -9,6 +9,12 @@ pub enum MemoryError {
     #[error("server is running in read-only mode; mutating operations are refused")]
     ReadOnly,
 
+    /// The global memory switch is off; saving and looking up are paused.
+    #[error(
+        "memory is switched off. Nothing was saved and nothing was looked up. Switch it on with `opensecond-memory on`."
+    )]
+    MemoryOff,
+
     /// A Space identifier failed normalization or syntax checks.
     #[error("invalid space identifier '{0}'")]
     InvalidSpace(String),

@@ -1,6 +1,6 @@
 // The bar behind Command K: find a memory, ask, write something down, or go somewhere.
 
-import { canWrite } from '@opensecond/memory-client';
+import { canWrite, isMemoryEnabled } from '@opensecond/memory-client';
 import { fold, search, terms } from '@opensecond/memory-client/lib';
 import { useMemory, useMemoryStore } from '../context.js';
 import { html, useEffect, useMemo, useRef, useState } from '../vendor/preact-htm.js';
@@ -25,6 +25,13 @@ function buildCommands(store) {
   return [
     canWrite(s) && { key: 'new', icon: 'plus', label: 'Remember something', words: 'new add write capture note', run: () => store.compose() },
     canWrite(s) && { key: 'rule', icon: 'check', label: 'Add a rule for your apps', words: 'lesson always never', run: () => store.compose({ kind: 'rule' }) },
+    canWrite(s) && {
+      key: 'switch',
+      icon: 'lock',
+      label: isMemoryEnabled(s) ? 'Switch memory off for all apps' : 'Switch memory on for all apps',
+      words: 'pause stop resume toggle off on privacy apps',
+      run: () => { close(); store.actions.setMemoryEnabled(!isMemoryEnabled(s)); },
+    },
     { key: 'home', icon: 'home', label: 'Home', words: 'start ask', run: () => { store.set({ ask: '' }); visit('start')(); } },
     { key: 'memories', icon: 'cards', label: 'Memories', words: 'all list browse', run: visit('memories') },
     { key: 'map', icon: 'map', label: 'Map', words: 'graph constellation links', run: visit('map') },

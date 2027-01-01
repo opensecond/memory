@@ -30,6 +30,7 @@ const inSpace = (s, items) => (s.space ? items.filter((item) => item.space === s
 export const shownMemories = (s) => inSpace(s, s.memories);
 export const shownLessons = (s) => inSpace(s, s.lessons);
 export const canWrite = (s) => Boolean(s.health) && !s.health.readonly && !s.readonlyOverride;
+export const isMemoryEnabled = (s) => s.health?.memory_enabled !== false;
 export const homeSpace = (s) => s.space ?? s.health?.write_space ?? 'personal';
 
 /** What the memory needs a person for: contradictions first, then rules on trial, then fading. */
@@ -695,6 +696,23 @@ export function createMemoryStore(client, options = {}) {
         const report = await client.modelsHealth();
         set({ modelsHealth: report });
         return report;
+      }),
+
+    setMemoryEnabled: (enabled) =>
+      attempt(async () => {
+        if (!client.setSwitch) return null;
+        const res = await client.setSwitch(Boolean(enabled));
+        const on = Boolean(res.enabled);
+        set((s) => ({
+          health: s.health ? { ...s.health, memory_enabled: on } : s.health,
+        }));
+        await load();
+        toast({
+          text: on
+            ? 'Memory is on. Your apps can save and look up again.'
+            : 'Memory is off for all apps. Nothing is saved or looked up.',
+        });
+        return on;
       }),
 
     copy: async (text, said = 'Copied') => {
