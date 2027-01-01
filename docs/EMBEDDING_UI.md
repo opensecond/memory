@@ -5,6 +5,13 @@ OpenSecond Memory ships both a zero-dependency standalone binary UI (`opensecond
 - **`@opensecond/memory-client`** — zero-dependency headless ESM/TypeScript client, pluggable `MemoryTransport`, instance-scoped reactive `MemoryStore`, and deterministic Living Map layout engine.
 - **`@opensecond/memory-ui`** — CSS-isolated, multi-framework UI component library supporting **React 18/19**, **Preact / Vanilla ESM**, and **Web Components** (`<opensecond-memory-*>`).
 
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px)" srcset="readme/widgets-phone.webp">
+    <img src="readme/widgets.webp" width="1000" alt="Three widgets in three made-up apps. A notebook with the memory map, a blue help desk that answers what does it cost, and a green console that asks which of two claims about a boat show is true.">
+  </picture>
+</p>
+
 ---
 
 ## 1. Install
