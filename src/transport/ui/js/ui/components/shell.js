@@ -1,8 +1,8 @@
 // The frame around MemoryStudio: top bar, phone tabs, and floating Reader/Palette/Composer/Toasts.
 
-import { canWrite } from '../../client/index.js';
+import { canWrite, isMemoryEnabled } from '../../client/index.js';
 import { useMemory, useMemoryStore } from '../context.js';
-import { html, useEffect } from '../../../vendor/preact-htm.js';
+import { html, useEffect, useState } from '../../../vendor/preact-htm.js';
 import { Icon, IconButton, Keys, Mark, modKey } from './bits.js';
 import { Composer } from './composer.js';
 import { ModelsPill } from './models.js';
@@ -19,10 +19,11 @@ const SETUP = ['connect', 'engine', 'history'];
 
 export function Shell({ hideHeader = false, hideSettings = false, enableShortcuts = true, children }) {
   const store = useMemoryStore();
-  const { route, writable, offline } = useMemory((s) => ({
+  const { route, writable, offline, memoryEnabled } = useMemory((s) => ({
     route: s.route,
     writable: canWrite(s),
     offline: s.phase === 'offline',
+    memoryEnabled: isMemoryEnabled(s),
   }));
   useShortcuts(store, enableShortcuts);
   useEffect(() => {
@@ -41,6 +42,7 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
   return html`
     ${!hideHeader && html`<header class="bar">
       <a class="brand" href=${store.linkTo('start')} onClick=${navClick('start')} aria-label="OpenSecond Memory, home"><${Mark} /><b>OpenSecond Memory</b></a>
+      <${MemorySwitch} />
       <${SpaceSwitcher} />
       <nav class="seg" aria-label="Pages">${TABS.map((tab) => html`
         <a href=${store.linkTo(tab.page)} aria-current=${current(tab)} onClick=${navClick(tab.page)}>${tab.label}</a>`)}</nav>
@@ -53,6 +55,7 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
       </div>
     </header>`}
     ${offline && html`<div class="offline" role="alert"><span class="dot"></span>The memory service stopped answering. This page reconnects by itself.<button type="button" class="btn line small" onClick=${() => store.load()}>Try now</button></div>`}
+    ${!offline && !memoryEnabled && html`<div class="paused-band" role="status"><span class="dot"></span><p><b>Memory is off in every app.</b> <span class="more">Nothing is saved or looked up.</span> Your memories stay where they are.</p>${writable && html`<button type="button" class="btn line small" onClick=${() => store.actions.setMemoryEnabled(true)}>Switch on</button>`}</div>`}
     ${children}
     ${!hideHeader && html`<nav class="tabs" aria-label="Pages">
       ${TABS.slice(0, 2).map((tab) => html`<${Tab} ...${tab} href=${store.linkTo(tab.page)} onClick=${navClick(tab.page)} current=${current(tab)} />`)}
@@ -68,6 +71,37 @@ export function Shell({ hideHeader = false, hideSettings = false, enableShortcut
 
 const Tab = ({ icon, label, href, onClick, current }) => html`
   <a href=${href} aria-current=${current} onClick=${onClick}><${Icon} name=${icon} size=${22} />${label}</a>`;
+
+function MemorySwitch() {
+  const store = useMemoryStore();
+  const { on, writable } = useMemory((s) => ({
+    on: isMemoryEnabled(s),
+    writable: canWrite(s),
+  }));
+  const [busy, setBusy] = useState(false);
+  const toggle = async () => {
+    if (busy || !writable) return;
+    setBusy(true);
+    try {
+      await store.actions.setMemoryEnabled(!on);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const tip = !writable ? 'This memory is open for reading only' : on ? 'Switch memory off in every app' : 'Switch memory on again';
+  // The name stays the same and aria-checked says the rest. The styles read it too: Preact keeps `false` there, but not on data-*.
+  return html`<button
+    type="button"
+    class="mem-switch"
+    role="switch"
+    aria-checked=${on}
+    aria-label="Memory in every app"
+    title=${tip}
+    disabled=${!writable}
+    aria-busy=${busy ? 'true' : undefined}
+    onClick=${toggle}
+  ><span class="track"><span class="thumb"></span></span><span class="state" aria-hidden="true">${on ? 'On' : 'Off'}</span></button>`;
+}
 
 function ThemeButton() {
   const store = useMemoryStore();

@@ -72,7 +72,7 @@ def render_formula(repo: str, version: str, checksums: dict[str, str]) -> str:
     base_url = f"https://github.com/{repo}/releases/download/{tag}"
 
     return f'''class OpensecondMemory < Formula
-  desc "Standalone local-first AI agent memory and MCP server"
+  desc "One memory for all your AI apps. Tell one once, and the others know it"
   homepage "https://github.com/{repo}"
   version "{version}"
   license any_of: ["MIT", "Apache-2.0"]

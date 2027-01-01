@@ -16,6 +16,43 @@ use crate::types::{
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
+/// MCP `initialize` instructions sent when memory is switched on and writable.
+pub const MCP_INSTRUCTIONS_ACTIVE: &str = "\
+OpenSecond Memory is the user's own long-term memory. All the AI apps they use share it, so what you save here is known in every app and every project.
+
+Save: when the user tells you something that will still matter next time (a decision, a preference, a fact about their work, a correction), call memory_remember in the same turn. Give `subject` and `attribute`, so that a later change replaces it, and `authority: \"owner\"` for what the user said. Mark your own conclusions `authority: \"assistant\"`. If a fact belongs to one project, start the `subject` with that project's name (\"shop-app billing\"), because other projects share this memory.
+
+Look up: before you answer a question about the user, their work, people, projects or past decisions, call memory_recall.
+
+If your app also keeps notes of its own, save here too: those notes don't reach the user's other apps. Never save passwords, keys or tokens.";
+
+/// MCP `initialize` instructions sent when memory is switched on in `--readonly` mode.
+pub const MCP_INSTRUCTIONS_READONLY: &str = "\
+OpenSecond Memory is the user's own long-term memory. All the AI apps they use share it, so what you save here is known in every app and every project.
+
+Look up: before you answer a question about the user, their work, people, projects or past decisions, call memory_recall.";
+
+/// MCP `initialize` instructions sent when the user has switched their memory off.
+pub const MCP_INSTRUCTIONS_OFF: &str = "\
+OpenSecond Memory is the user's own long-term memory, and they have switched it off. Until they switch it on again, nothing is saved and nothing is looked up, in any app. Don't bring it up, and don't call its tools on your own. Only when they ask you to remember something, or to look something up in their memory, call the tool: they may have switched it on since, and the answer tells you. They switch it on with `opensecond-memory on`. Only the user does that, never you.";
+
+/// Normal (non-error) answer returned by every MCP tool and resource while memory is switched off.
+pub const MEMORY_OFF_TOOL_TEXT: &str = "\
+The user has switched their memory off. Nothing was saved and nothing was looked up. Carry on without it, and don't call it again on your own. If they asked you to remember something, say that their memory is off and that they can switch it on with `opensecond-memory on`. Only the user does that, never you. If they ask you again later, call it again: they may have switched it on since.";
+
+const KNOWN_TOOLS: &[&str] = &[
+    "memory_profile",
+    "memory_remember",
+    "memory_recall",
+    "memory_forget",
+    "memory_graph",
+    "memory_lesson",
+    "memory_spaces",
+    "memory_ingest",
+    "memory_modules",
+    "memory_consolidate",
+];
+
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -123,7 +160,23 @@ impl McpServer {
 
     async fn dispatch_request(&mut self, id: &Value, method: &str, params: Value) -> Value {
         match method {
-            "initialize" => jsonrpc_ok(id, &handle_initialize(&params)),
+            "initialize" => match self.engine.is_memory_enabled() {
+                Ok(enabled) => {
+                    let instructions = if !enabled {
+                        MCP_INSTRUCTIONS_OFF
+                    } else if self.engine.policy().is_readonly() {
+                        MCP_INSTRUCTIONS_READONLY
+                    } else {
+                        MCP_INSTRUCTIONS_ACTIVE
+                    };
+                    jsonrpc_ok(id, &handle_initialize(&params, instructions))
+                }
+                Err(err) => jsonrpc_err(
+                    id,
+                    INVALID_REQUEST,
+                    &format!("failed to read memory switch: {err}"),
+                ),
+            },
             "ping" => jsonrpc_ok(id, &json!({})),
             "tools/list" => jsonrpc_ok(id, &handle_tools_list()),
             "tools/call" => self.handle_tools_call(id, params).await,
@@ -152,6 +205,26 @@ impl McpServer {
                 );
             }
         };
+
+        if !KNOWN_TOOLS.contains(&parsed.name.as_str()) {
+            return jsonrpc_err(
+                id,
+                INVALID_PARAMS,
+                &format!("unknown tool '{}'", parsed.name),
+            );
+        }
+
+        match self.engine.is_memory_enabled() {
+            Ok(true) => {}
+            Ok(false) => return jsonrpc_ok(id, &tool_ok_text(MEMORY_OFF_TOOL_TEXT)),
+            Err(err) => {
+                return jsonrpc_err(
+                    id,
+                    INVALID_REQUEST,
+                    &format!("failed to read memory switch: {err}"),
+                );
+            }
+        }
 
         let args = if parsed.arguments.is_null() {
             json!({})
@@ -183,6 +256,17 @@ impl McpServer {
     }
 
     fn handle_resources_list(&self, id: &Value) -> Value {
+        match self.engine.is_memory_enabled() {
+            Ok(true) => {}
+            Ok(false) => return jsonrpc_ok(id, &json!({ "resources": [] })),
+            Err(err) => {
+                return jsonrpc_err(
+                    id,
+                    INVALID_REQUEST,
+                    &format!("failed to read memory switch: {err}"),
+                );
+            }
+        }
         let now = now_unix_secs();
         let spaces = match self.engine.list_spaces_at(now) {
             Ok(s) => s,
@@ -206,6 +290,7 @@ impl McpServer {
         jsonrpc_ok(id, &json!({ "resources": resources }))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_resources_read(&self, id: &Value, params: Value) -> Value {
         #[derive(Deserialize)]
         struct ReadParams {
@@ -222,6 +307,29 @@ impl McpServer {
                 );
             }
         };
+
+        match self.engine.is_memory_enabled() {
+            Ok(true) => {}
+            Ok(false) => {
+                return jsonrpc_ok(
+                    id,
+                    &json!({
+                        "contents": [{
+                            "uri": parsed.uri,
+                            "mimeType": "text/plain",
+                            "text": MEMORY_OFF_TOOL_TEXT,
+                        }]
+                    }),
+                );
+            }
+            Err(err) => {
+                return jsonrpc_err(
+                    id,
+                    INVALID_REQUEST,
+                    &format!("failed to read memory switch: {err}"),
+                );
+            }
+        }
 
         let now = now_unix_secs();
         if let Some(space) = parsed.uri.strip_prefix("memory://profile/") {
@@ -708,7 +816,7 @@ impl McpServer {
     }
 }
 
-fn handle_initialize(params: &Value) -> Value {
+fn handle_initialize(params: &Value, instructions: &str) -> Value {
     let requested = params
         .get("protocolVersion")
         .and_then(Value::as_str)
@@ -727,7 +835,8 @@ fn handle_initialize(params: &Value) -> Value {
         "serverInfo": {
             "name": "opensecond-memory",
             "version": env!("CARGO_PKG_VERSION")
-        }
+        },
+        "instructions": instructions
     })
 }
 
@@ -966,6 +1075,10 @@ fn jsonrpc_err(id: &Value, code: i64, message: &str) -> Value {
 
 fn tool_ok(payload: &Value) -> Value {
     let text = serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
+    tool_ok_text(&text)
+}
+
+fn tool_ok_text(text: &str) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": false

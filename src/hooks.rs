@@ -85,6 +85,15 @@ pub fn run_session_start(
     active_space: Option<&str>,
     max_tokens: usize,
 ) -> Result<HookResult, MemoryError> {
+    if !engine.is_memory_enabled()? {
+        return Ok(HookResult {
+            event: "session_start".to_owned(),
+            skipped: true,
+            reason: Some("memory is switched off".to_owned()),
+            context: String::new(),
+            count: 0,
+        });
+    }
     let now = now_unix_secs();
     let max_chars = max_tokens.clamp(120, 4000).saturating_mul(4);
     let spaces = engine.list_spaces_at(now)?;
@@ -166,6 +175,15 @@ pub async fn run_user_prompt(
     active_space: Option<&str>,
     limit: usize,
 ) -> Result<HookResult, MemoryError> {
+    if !engine.is_memory_enabled()? {
+        return Ok(HookResult {
+            event: "user_prompt".to_owned(),
+            skipped: true,
+            reason: Some("memory is switched off".to_owned()),
+            context: String::new(),
+            count: 0,
+        });
+    }
     let trimmed = prompt.trim();
     if trimmed.chars().count() < 4 {
         return Ok(HookResult {
@@ -245,6 +263,15 @@ pub async fn run_session_end(
     text: &str,
     space: Option<&str>,
 ) -> Result<HookResult, MemoryError> {
+    if !engine.is_memory_enabled()? {
+        return Ok(HookResult {
+            event: "session_end".to_owned(),
+            skipped: true,
+            reason: Some("memory is switched off".to_owned()),
+            context: String::new(),
+            count: 0,
+        });
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(HookResult {

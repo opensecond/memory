@@ -56,7 +56,7 @@ impl PipelinePreset {
 #[command(
     name = "opensecond-memory",
     version,
-    about = "Local-first AI agent memory & MCP server with belief revision, concept graphs, FSRS-5 forgetting, and Space isolation."
+    about = "One memory for all your AI apps. Tell one something once, and the others know it."
 )]
 pub struct Cli {
     /// Path to the SQLite database (defaults to `~/.opensecond-memory/memory.db`).
@@ -161,6 +161,12 @@ pub enum Commands {
 
     /// Launch the embedded standalone Web UI (`http://127.0.0.1:8742/`) and open it in a browser.
     Ui(UiArgs),
+
+    /// Switch memory off in every app at once without deleting any memories.
+    Off(JsonFlag),
+
+    /// Switch memory back on for all apps.
+    On(JsonFlag),
 
     /// Store a fact with provenance grounding, belief revision, and FSRS-5 scheduling.
     Remember(RememberArgs),
@@ -814,6 +820,26 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
 
     match cli.command {
         Commands::Setup(_) | Commands::Doctor | Commands::Schema => unreachable!("handled above"),
+        Commands::Off(flags) => {
+            engine.set_memory_enabled(false)?;
+            if flags.json {
+                println!("{}", serde_json::json!({ "enabled": false }));
+            } else {
+                println!(
+                    "Memory is off in every app. Nothing is saved or looked up until you run `opensecond-memory on`."
+                );
+            }
+        }
+        Commands::On(flags) => {
+            engine.set_memory_enabled(true)?;
+            if flags.json {
+                println!("{}", serde_json::json!({ "enabled": true }));
+            } else {
+                println!(
+                    "Memory is on. Your apps can save and look up again. In chats that are already open, tell your AI."
+                );
+            }
+        }
         Commands::Mcp => {
             let mut server = McpServer::new(engine);
             serve_stdio(&mut server).await?;
@@ -850,6 +876,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             serve_http_with_security(args.listen, shared, args.token, health, security).await?;
         }
         Commands::BackfillEmbeddings(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let report = engine.backfill_embeddings(None, args.limit).await?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -861,6 +890,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Remember(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let receipt = engine
                 .remember(RememberRequest {
                     space: None,
@@ -901,6 +933,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Recall(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let resp = engine
                 .recall(RecallRequest {
                     space: None,
@@ -942,6 +977,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Profile(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let view = engine.profile_at(None, args.max_tokens, !args.no_lessons, true, now)?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
@@ -950,6 +988,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Spaces(flags) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let spaces = engine.list_spaces_at(now)?;
             if flags.json {
                 println!("{}", serde_json::to_string_pretty(&spaces)?);
@@ -967,147 +1008,160 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 }
             }
         }
-        Commands::Graph(args) => match args.action.unwrap_or(GraphAction::Inspect {
-            concept: None,
-            hops: 2,
-            json: false,
-        }) {
-            GraphAction::Inspect {
-                concept,
-                hops,
-                json,
-            } => {
-                let view = engine.graph_inspect_at(None, concept.as_deref(), hops, now)?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&view)?);
-                } else {
-                    println!(
-                        "Space '{}' — {} node(s), {} edge(s), cycle={}",
-                        view.space,
-                        view.nodes.len(),
-                        view.edges.len(),
-                        view.has_prerequisite_cycle
-                    );
-                    for edge in &view.edges {
+        Commands::Graph(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
+            match args.action.unwrap_or(GraphAction::Inspect {
+                concept: None,
+                hops: 2,
+                json: false,
+            }) {
+                GraphAction::Inspect {
+                    concept,
+                    hops,
+                    json,
+                } => {
+                    let view = engine.graph_inspect_at(None, concept.as_deref(), hops, now)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&view)?);
+                    } else {
                         println!(
-                            "  {} --[{}:{:.2}]--> {}",
-                            edge.from_concept_id, edge.kind, edge.weight, edge.to_concept_id
+                            "Space '{}' — {} node(s), {} edge(s), cycle={}",
+                            view.space,
+                            view.nodes.len(),
+                            view.edges.len(),
+                            view.has_prerequisite_cycle
+                        );
+                        for edge in &view.edges {
+                            println!(
+                                "  {} --[{}:{:.2}]--> {}",
+                                edge.from_concept_id, edge.kind, edge.weight, edge.to_concept_id
+                            );
+                        }
+                    }
+                }
+                GraphAction::Link {
+                    from,
+                    to,
+                    kind,
+                    weight,
+                    rationale,
+                    json,
+                } => {
+                    let edge = engine.graph_link_at(
+                        GraphLinkRequest {
+                            space: None,
+                            from,
+                            to,
+                            kind,
+                            weight: Some(weight),
+                            rationale,
+                            from_title: None,
+                            to_title: None,
+                        },
+                        now,
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&edge)?);
+                    } else {
+                        println!(
+                            "Linked {} --[{}:{:.2}]--> {} ({})",
+                            edge.from_concept_id,
+                            edge.kind,
+                            edge.weight,
+                            edge.to_concept_id,
+                            edge.space
                         );
                     }
                 }
-            }
-            GraphAction::Link {
-                from,
-                to,
-                kind,
-                weight,
-                rationale,
-                json,
-            } => {
-                let edge = engine.graph_link_at(
-                    GraphLinkRequest {
-                        space: None,
-                        from,
-                        to,
-                        kind,
-                        weight: Some(weight),
-                        rationale,
-                        from_title: None,
-                        to_title: None,
-                    },
-                    now,
-                )?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&edge)?);
-                } else {
-                    println!(
-                        "Linked {} --[{}:{:.2}]--> {} ({})",
-                        edge.from_concept_id,
-                        edge.kind,
-                        edge.weight,
-                        edge.to_concept_id,
-                        edge.space
-                    );
-                }
-            }
-            GraphAction::Unlink {
-                from,
-                to,
-                kind,
-                json,
-            } => {
-                let removed = engine.graph_unlink(None, &from, &to, &kind)?;
-                if json {
-                    println!("{}", serde_json::json!({ "removed": removed }));
-                } else {
-                    println!("Removed: {removed}");
-                }
-            }
-        },
-        Commands::Lessons(args) => match args.action.unwrap_or(LessonsAction::List {
-            status: "active".to_owned(),
-            json: false,
-        }) {
-            LessonsAction::List { status, json } => {
-                let lessons = engine.lesson_list(None, Some(&status))?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&lessons)?);
-                } else if lessons.is_empty() {
-                    println!("No lessons matching '{status}'.");
-                } else {
-                    for l in lessons {
-                        println!("#{} [{}] {}", l.lesson_id, l.status, l.rule);
+                GraphAction::Unlink {
+                    from,
+                    to,
+                    kind,
+                    json,
+                } => {
+                    let removed = engine.graph_unlink(None, &from, &to, &kind)?;
+                    if json {
+                        println!("{}", serde_json::json!({ "removed": removed }));
+                    } else {
+                        println!("Removed: {removed}");
                     }
                 }
             }
-            LessonsAction::Log {
-                rule,
-                said,
-                wrong,
-                standing,
-                json,
-            } => {
-                let rec = engine.lesson_log_at(
-                    LogLessonRequest {
-                        space: None,
-                        rule,
-                        said,
-                        wrong,
-                        source: Some("cli".to_owned()),
-                        standing,
-                    },
-                    now,
-                )?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&rec)?);
-                } else {
-                    println!(
-                        "Logged lesson #{} [{}]: {}",
-                        rec.lesson_id, rec.status, rec.rule
-                    );
+        }
+        Commands::Lessons(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
+            match args.action.unwrap_or(LessonsAction::List {
+                status: "active".to_owned(),
+                json: false,
+            }) {
+                LessonsAction::List { status, json } => {
+                    let lessons = engine.lesson_list(None, Some(&status))?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&lessons)?);
+                    } else if lessons.is_empty() {
+                        println!("No lessons matching '{status}'.");
+                    } else {
+                        for l in lessons {
+                            println!("#{} [{}] {}", l.lesson_id, l.status, l.rule);
+                        }
+                    }
+                }
+                LessonsAction::Log {
+                    rule,
+                    said,
+                    wrong,
+                    standing,
+                    json,
+                } => {
+                    let rec = engine.lesson_log_at(
+                        LogLessonRequest {
+                            space: None,
+                            rule,
+                            said,
+                            wrong,
+                            source: Some("cli".to_owned()),
+                            standing,
+                        },
+                        now,
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Logged lesson #{} [{}]: {}",
+                            rec.lesson_id, rec.status, rec.rule
+                        );
+                    }
+                }
+                LessonsAction::Promote { id, rule, json } => {
+                    let rec = engine.lesson_promote_at(None, id, rule.as_deref(), now)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Promoted lesson #{} to standing: {}",
+                            rec.lesson_id, rec.rule
+                        );
+                    }
+                }
+                LessonsAction::Drop { id, json } => {
+                    let rec = engine.lesson_drop_at(None, id, now)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!("Dropped lesson #{}", rec.lesson_id);
+                    }
                 }
             }
-            LessonsAction::Promote { id, rule, json } => {
-                let rec = engine.lesson_promote_at(None, id, rule.as_deref(), now)?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&rec)?);
-                } else {
-                    println!(
-                        "Promoted lesson #{} to standing: {}",
-                        rec.lesson_id, rec.rule
-                    );
-                }
-            }
-            LessonsAction::Drop { id, json } => {
-                let rec = engine.lesson_drop_at(None, id, now)?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&rec)?);
-                } else {
-                    println!("Dropped lesson #{}", rec.lesson_id);
-                }
-            }
-        },
+        }
         Commands::Stats(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             if args.manifest {
                 let manifest = engine.pipeline_manifest();
                 if args.json {
@@ -1237,6 +1291,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Ingest(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let text = match args.text {
                 Some(t) => t,
                 None => read_stdin_to_string()?,
@@ -1271,6 +1328,9 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
         }
         Commands::Import(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             let receipt = engine
                 .import_markdown_path(&args.path, None, args.dry_run)
                 .await?;
@@ -1289,68 +1349,77 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                 );
             }
         }
-        Commands::Hook(args) => match args.event {
-            HookEvent::SessionStart {
-                active_space,
-                max_tokens,
-                format,
-            } => {
-                let payload = read_optional_hook_stdin();
-                let active =
-                    active_space.or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
-                let res = run_session_start(&engine, active.as_deref(), max_tokens)?;
-                let rendered = format_hook_output(&res, format);
-                if !rendered.is_empty() {
-                    println!("{rendered}");
+        Commands::Hook(args) => {
+            if !engine.is_memory_enabled()? {
+                return Ok(());
+            }
+            match args.event {
+                HookEvent::SessionStart {
+                    active_space,
+                    max_tokens,
+                    format,
+                } => {
+                    let payload = read_optional_hook_stdin();
+                    let active = active_space
+                        .or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
+                    let res = run_session_start(&engine, active.as_deref(), max_tokens)?;
+                    let rendered = format_hook_output(&res, format);
+                    if !rendered.is_empty() {
+                        println!("{rendered}");
+                    }
+                }
+                HookEvent::UserPrompt {
+                    query,
+                    active_space,
+                    limit,
+                    format,
+                } => {
+                    let payload = if query.is_some() {
+                        HookStdinPayload::default()
+                    } else {
+                        read_optional_hook_stdin()
+                    };
+                    let prompt = query
+                        .or(payload.prompt)
+                        .or(payload.text)
+                        .unwrap_or_default();
+                    let active = active_space
+                        .or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
+                    let res =
+                        run_user_prompt(&mut engine, &prompt, active.as_deref(), limit).await?;
+                    let rendered = format_hook_output(&res, format);
+                    if !rendered.is_empty() {
+                        println!("{rendered}");
+                    }
+                }
+                HookEvent::SessionEnd { text, format } => {
+                    let payload = if text.is_some() {
+                        HookStdinPayload::default()
+                    } else {
+                        read_optional_hook_stdin()
+                    };
+                    let body = text
+                        .or(payload.text)
+                        .or_else(|| {
+                            payload
+                                .transcript_path
+                                .as_deref()
+                                .and_then(|p| std::fs::read_to_string(p).ok())
+                        })
+                        .unwrap_or_default();
+                    let extractor = engine.http_extractor().cloned();
+                    let res = run_session_end(&mut engine, extractor.as_ref(), &body, None).await?;
+                    let rendered = format_hook_output(&res, format);
+                    if !rendered.is_empty() {
+                        println!("{rendered}");
+                    }
                 }
             }
-            HookEvent::UserPrompt {
-                query,
-                active_space,
-                limit,
-                format,
-            } => {
-                let payload = if query.is_some() {
-                    HookStdinPayload::default()
-                } else {
-                    read_optional_hook_stdin()
-                };
-                let prompt = query
-                    .or(payload.prompt)
-                    .or(payload.text)
-                    .unwrap_or_default();
-                let active =
-                    active_space.or_else(|| payload.cwd.as_deref().and_then(derive_project_space));
-                let res = run_user_prompt(&mut engine, &prompt, active.as_deref(), limit).await?;
-                let rendered = format_hook_output(&res, format);
-                if !rendered.is_empty() {
-                    println!("{rendered}");
-                }
-            }
-            HookEvent::SessionEnd { text, format } => {
-                let payload = if text.is_some() {
-                    HookStdinPayload::default()
-                } else {
-                    read_optional_hook_stdin()
-                };
-                let body = text
-                    .or(payload.text)
-                    .or_else(|| {
-                        payload
-                            .transcript_path
-                            .as_deref()
-                            .and_then(|p| std::fs::read_to_string(p).ok())
-                    })
-                    .unwrap_or_default();
-                let extractor = engine.http_extractor().cloned();
-                let res = run_session_end(&mut engine, extractor.as_ref(), &body, None).await?;
-                let rendered = format_hook_output(&res, format);
-                if !rendered.is_empty() {
-                    println!("{rendered}");
-                }
-            }
-        },
+        }
         Commands::Consolidate(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
             if args.list_only {
                 let space_arg = if args.all_spaces {
                     Some("*")
@@ -1475,6 +1544,9 @@ fn spawn_background_embedding_backfill(server: Arc<Mutex<McpServer>>) {
         let (client, pending) = {
             let guard = server.lock().await;
             let engine = guard.engine();
+            if !matches!(engine.is_memory_enabled(), Ok(true)) {
+                return;
+            }
             let Some(client) = engine.embed_client().cloned() else {
                 return;
             };

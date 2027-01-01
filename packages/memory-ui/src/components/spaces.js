@@ -27,7 +27,7 @@ export function SpaceSwitcher() {
     store.set({ space: next });
   };
   return html`<${Menu} label=${`Showing ${space ?? 'all Spaces'}. Choose a Space`} triggerCls="switcher" trigger=${html`
-      ${space ? html`<span class="dot" data-hue=${hues[space]}></span><${SpaceName} space=${space} />` : html`<${Cluster} />All Spaces`}
+      ${space ? html`<span class="dot" data-hue=${hues[space]}></span><${SpaceName} space=${space} />` : html`<${Cluster} /><span class="space-name">All Spaces</span>`}
       <${Icon} name="down" size=${15} />`}>
     ${(close) => html`
       <${MenuItem} on=${!space} onClick=${() => show(null, close)}><${Cluster} /><span class="grow">All Spaces</span><${Count} n=${memories.length} /><//>
