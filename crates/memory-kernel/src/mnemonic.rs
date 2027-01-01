@@ -10,7 +10,9 @@ use opensecond_mnemonic::{
 };
 
 use opensecond_memory_sdk::error::MemoryError;
-use opensecond_memory_sdk::types::{ConceptEdgeView, ConceptNodeView, GraphView};
+use opensecond_memory_sdk::types::{
+    ConceptEdgeView, ConceptNodeView, FactUtilityStats, FeedbackOutcome, GraphView,
+};
 
 /// Valid typed relationship names for concept-graph edges.
 pub const VALID_LINK_KINDS: &[&str] =
@@ -68,6 +70,74 @@ pub fn parse_review_outcome(raw: &str) -> Result<(&'static str, Rating), MemoryE
             "unsupported review outcome '{other}'; expected one of: {}",
             VALID_REVIEW_OUTCOMES.join(", ")
         ))),
+    }
+}
+
+/// Maps a closed-loop [`FeedbackOutcome`] to an optional FSRS-5 [`Rating`].
+///
+/// - `Helpful` reinforces stability/retrievability (`Rating::Good`).
+/// - `Unused` records neutral hit-rate telemetry without destructive decay (`None`).
+/// - `Wrong` / `Outdated` applies negative FSRS feedback (`Rating::Again`) so stale or inaccurate
+///   facts decay quickly and stop winning recall.
+#[must_use]
+pub const fn feedback_to_fsrs_rating(outcome: FeedbackOutcome) -> Option<Rating> {
+    match outcome {
+        FeedbackOutcome::Helpful => Some(Rating::Good),
+        FeedbackOutcome::Unused => None,
+        FeedbackOutcome::Wrong | FeedbackOutcome::Outdated => Some(Rating::Again),
+    }
+}
+
+/// Computes an updated fact confidence in `[0.05, 0.99]` after applying closed-loop feedback.
+#[must_use]
+pub fn adjusted_confidence_after_feedback(current: f64, outcome: FeedbackOutcome) -> f64 {
+    let base = if current.is_finite() {
+        current.clamp(0.05, 0.99)
+    } else {
+        0.85
+    };
+    match outcome {
+        FeedbackOutcome::Helpful => (base + 0.05).min(0.99),
+        FeedbackOutcome::Unused => base,
+        FeedbackOutcome::Wrong => (base * 0.40).max(0.10),
+        FeedbackOutcome::Outdated => (base * 0.50).max(0.15),
+    }
+}
+
+/// Computes aggregate recall hit-rate and utility ratio from raw feedback outcome counters.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn compute_utility_stats(
+    helpful: u64,
+    unused: u64,
+    wrong: u64,
+    outdated: u64,
+    last_feedback_at: Option<i64>,
+) -> FactUtilityStats {
+    let total = helpful
+        .saturating_add(unused)
+        .saturating_add(wrong)
+        .saturating_add(outdated);
+    let decisive = helpful.saturating_add(wrong).saturating_add(outdated);
+    let hit_rate = if total == 0 {
+        0.0
+    } else {
+        ((helpful as f64) / (total as f64) * 10_000.0).round() / 10_000.0
+    };
+    let utility_ratio = if decisive == 0 {
+        0.0
+    } else {
+        ((helpful as f64) / (decisive as f64) * 10_000.0).round() / 10_000.0
+    };
+    FactUtilityStats {
+        helpful_count: helpful,
+        unused_count: unused,
+        wrong_count: wrong,
+        outdated_count: outdated,
+        total_feedback: total,
+        hit_rate,
+        utility_ratio,
+        last_feedback_at,
     }
 }
 

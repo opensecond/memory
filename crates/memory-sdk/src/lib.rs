@@ -9,6 +9,7 @@ pub mod context;
 pub mod enterprise;
 pub mod error;
 pub mod intent;
+pub mod procedural;
 pub mod space;
 pub mod traits;
 pub mod types;

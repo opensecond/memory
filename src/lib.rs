@@ -29,7 +29,7 @@ pub use opensecond_memory_plugin_web_search as web_search;
 pub use opensecond_memory_plugin_wiki as wiki;
 #[cfg(feature = "postgres")]
 pub use opensecond_memory_postgres::{schema as postgres_schema, store as postgres_store};
-pub use opensecond_memory_sdk::{enterprise, error, space, types};
+pub use opensecond_memory_sdk::{enterprise, error, procedural, space, types};
 pub use opensecond_memory_security as security;
 #[cfg(feature = "sqlite")]
 pub use opensecond_memory_sqlite::schema;

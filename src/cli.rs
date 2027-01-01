@@ -26,8 +26,8 @@ use crate::store::{MemoryEngine, now_unix_secs};
 use crate::transport::http::{HealthInfo, HttpSecurityConfig, serve_http_with_security};
 use crate::transport::stdio::serve_stdio;
 use crate::types::{
-    AuthorityTier, GraphLinkRequest, IngestRequest, LogLessonRequest, RecallRequest,
-    RememberRequest,
+    AuthorityTier, FeedbackOutcome, FeedbackRequest, GraphLinkRequest, IngestRequest,
+    LogLessonRequest, PlaybookOutcome, RecallRequest, RememberRequest,
 };
 
 /// Selectable `MemoryPipeline` preset for CLI/MCP runs.
@@ -183,8 +183,11 @@ pub enum Commands {
     /// Inspect or mutate the Space-partitioned concept graph.
     Graph(GraphArgs),
 
-    /// Manage trial and standing lessons/corrections.
+    /// Manage trial and standing lessons/corrections and structured procedural playbooks.
     Lessons(LessonsArgs),
+
+    /// Record closed-loop utility feedback (`helpful`, `unused`, `wrong`, `outdated`) for recalled facts.
+    Feedback(FeedbackArgs),
 
     /// Inspect health stats, pipeline manifest, revision history, conflicts, or record an FSRS-5 review.
     Stats(StatsArgs),
@@ -478,6 +481,21 @@ pub enum LessonsAction {
         /// Store immediately as a standing rule.
         #[arg(long)]
         standing: bool,
+        /// Optional trigger signature (error message, command, or task pattern).
+        #[arg(long)]
+        trigger: Option<String>,
+        /// Optional environment tags (repeatable, e.g. `--env-tag macos --env-tag rust`).
+        #[arg(long = "env-tag")]
+        env_tags: Vec<String>,
+        /// Optional verified steps (repeatable).
+        #[arg(long = "step")]
+        steps: Vec<String>,
+        /// Optional explicit anti-patterns to avoid (repeatable).
+        #[arg(long = "anti-pattern")]
+        anti_patterns: Vec<String>,
+        /// Optional linked source fact ID for cascading forget.
+        #[arg(long)]
+        source_fact_id: Option<String>,
         /// Emit JSON output.
         #[arg(long)]
         json: bool,
@@ -501,6 +519,71 @@ pub enum LessonsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Record execution outcome (`success` or `failure`) on a procedural playbook.
+    Feedback {
+        /// Numeric lesson/playbook ID.
+        id: i64,
+        /// Execution outcome (`success` or `failure`).
+        #[arg(long)]
+        outcome: String,
+        /// Optional note when recording a failure.
+        #[arg(long)]
+        note: Option<String>,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Match active procedural playbooks against a query or error signature.
+    Match {
+        /// Query or error text to match against playbooks.
+        query: String,
+        /// Optional environment tags (repeatable).
+        #[arg(long = "env-tag")]
+        env_tags: Vec<String>,
+        /// Maximum playbooks to return.
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Permanently scrub and forget a lesson/playbook (0% stale-lesson leakage).
+    Forget {
+        /// Numeric lesson/playbook ID.
+        id: i64,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `feedback`.
+#[derive(Debug, Args)]
+pub struct FeedbackArgs {
+    /// One or more recalled fact IDs (repeatable or comma-separated).
+    #[arg(long = "fact-id", value_delimiter = ',', required = true)]
+    pub fact_ids: Vec<String>,
+
+    /// Feedback outcome (`helpful`, `unused`, `wrong`, `outdated`).
+    #[arg(long)]
+    pub outcome: String,
+
+    /// Optional explanation recorded in feedback and revision audit logs.
+    #[arg(long)]
+    pub reason: Option<String>,
+
+    /// Optional replacement value triggering AGM supersession when outcome is `wrong`/`outdated`
+    /// on a single fact.
+    #[arg(long)]
+    pub replacement: Option<String>,
+
+    /// Optional originating recall query for hit-rate diagnostics.
+    #[arg(long)]
+    pub query: Option<String>,
+
+    /// Emit JSON output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `stats`.
@@ -1115,6 +1198,11 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                     said,
                     wrong,
                     standing,
+                    trigger,
+                    env_tags,
+                    steps,
+                    anti_patterns,
+                    source_fact_id,
                     json,
                 } => {
                     let rec = engine.lesson_log_at(
@@ -1125,6 +1213,11 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                             wrong,
                             source: Some("cli".to_owned()),
                             standing,
+                            trigger_signature: trigger,
+                            environment_tags: env_tags,
+                            verified_steps: steps,
+                            anti_patterns,
+                            source_fact_id,
                         },
                         now,
                     )?;
@@ -1132,8 +1225,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                         println!("{}", serde_json::to_string_pretty(&rec)?);
                     } else {
                         println!(
-                            "Logged lesson #{} [{}]: {}",
-                            rec.lesson_id, rec.status, rec.rule
+                            "Logged lesson #{} [{} v{}]: {}",
+                            rec.lesson_id, rec.status, rec.version, rec.rule
                         );
                     }
                 }
@@ -1143,8 +1236,8 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                         println!("{}", serde_json::to_string_pretty(&rec)?);
                     } else {
                         println!(
-                            "Promoted lesson #{} to standing: {}",
-                            rec.lesson_id, rec.rule
+                            "Promoted lesson #{} to standing (v{}): {}",
+                            rec.lesson_id, rec.version, rec.rule
                         );
                     }
                 }
@@ -1156,6 +1249,94 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                         println!("Dropped lesson #{}", rec.lesson_id);
                     }
                 }
+                LessonsAction::Feedback {
+                    id,
+                    outcome,
+                    note,
+                    json,
+                } => {
+                    let parsed: PlaybookOutcome =
+                        outcome.parse().map_err(MemoryError::InvalidInput)?;
+                    let rec = engine.lesson_feedback_at(None, id, parsed, note.as_deref(), now)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Recorded {} on playbook #{} [{}] (ok={}, fail={})",
+                            parsed, rec.lesson_id, rec.status, rec.success_count, rec.failure_count
+                        );
+                    }
+                }
+                LessonsAction::Match {
+                    query,
+                    env_tags,
+                    limit,
+                    json,
+                } => {
+                    let matches = engine.match_playbooks(
+                        None,
+                        &["*".to_owned()],
+                        &query,
+                        &env_tags,
+                        limit,
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&matches)?);
+                    } else if matches.is_empty() {
+                        println!("No matching playbooks.");
+                    } else {
+                        for m in matches {
+                            println!(
+                                "#{} [{} | score={:.3} | rel={:.2} | ok={} fail={}] {}",
+                                m.lesson.lesson_id,
+                                m.lesson.status,
+                                m.score,
+                                m.reliability,
+                                m.lesson.success_count,
+                                m.lesson.failure_count,
+                                m.lesson.rule
+                            );
+                        }
+                    }
+                }
+                LessonsAction::Forget { id, json } => {
+                    let rec = engine.lesson_forget_at(None, id, now)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!("Forgotten and scrubbed lesson #{}", rec.lesson_id);
+                    }
+                }
+            }
+        }
+        Commands::Feedback(args) => {
+            if !engine.is_memory_enabled()? {
+                return Err(MemoryError::MemoryOff);
+            }
+            let outcome: FeedbackOutcome =
+                args.outcome.parse().map_err(MemoryError::InvalidInput)?;
+            let receipt = engine.record_feedback_at(
+                FeedbackRequest {
+                    space: None,
+                    fact_ids: args.fact_ids,
+                    outcome,
+                    reason: args.reason,
+                    replacement_value: args.replacement,
+                    query: args.query,
+                },
+                now,
+            )?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&receipt)?);
+            } else {
+                println!(
+                    "Recorded {} feedback on {} fact(s) (missing={}; hit_rate={:.1}%, utility={:.1}%)",
+                    receipt.outcome,
+                    receipt.applied.len(),
+                    receipt.missing_fact_ids.len(),
+                    receipt.utility.hit_rate * 100.0,
+                    receipt.utility.utility_ratio * 100.0,
+                );
             }
         }
         Commands::Stats(args) => {
@@ -1164,6 +1345,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             }
             if args.manifest {
                 let manifest = engine.pipeline_manifest();
+                let utility = engine.utility_stats(None)?;
                 if args.json {
                     println!(
                         "{}",
@@ -1174,6 +1356,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                             "embeddings_enabled": engine.has_embeddings(),
                             "reranker_enabled": engine.has_http_reranker(),
                             "extractor_enabled": engine.has_http_extractor(),
+                            "utility": utility,
                             "manifest": manifest,
                         }))?
                     );
@@ -1216,6 +1399,16 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                     println!(
                         "  fusion={}  reranker={}  abstention={}",
                         manifest.fusion.id, manifest.reranker.id, manifest.abstention_gate.id
+                    );
+                    println!(
+                        "  utility: total={} helpful={} unused={} wrong={} outdated={} hit_rate={:.1}% utility_ratio={:.1}%",
+                        utility.total_feedback,
+                        utility.helpful_count,
+                        utility.unused_count,
+                        utility.wrong_count,
+                        utility.outdated_count,
+                        utility.hit_rate * 100.0,
+                        utility.utility_ratio * 100.0,
                     );
                 }
             } else if let Some(item_id) = args.review {
@@ -1269,7 +1462,7 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                     println!("{}", serde_json::to_string_pretty(&stats)?);
                 } else {
                     println!(
-                        "Space '{}'\n  facts: active={} superseded={} contested={} retracted={} held={}\n  graph: concepts={} edges={}\n  lessons: standing={} trial={} dropped={}\n  conflicts: open={}\n  fsrs: new={} solid={} fading={} due={}",
+                        "Space '{}'\n  facts: active={} superseded={} contested={} retracted={} held={}\n  graph: concepts={} edges={}\n  lessons: standing={} trial={} dropped={} playbooks={}\n  conflicts: open={}\n  fsrs: new={} solid={} fading={} due={}\n  utility: total={} helpful={} unused={} wrong={} outdated={} hit_rate={:.1}% utility_ratio={:.1}%",
                         stats.space,
                         stats.active_facts,
                         stats.superseded_facts,
@@ -1281,11 +1474,19 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
                         stats.standing_lessons,
                         stats.trial_lessons,
                         stats.dropped_lessons,
+                        stats.active_playbooks,
                         stats.open_conflicts,
                         stats.health_new,
                         stats.health_solid,
                         stats.health_fading,
                         stats.health_due,
+                        stats.utility.total_feedback,
+                        stats.utility.helpful_count,
+                        stats.utility.unused_count,
+                        stats.utility.wrong_count,
+                        stats.utility.outdated_count,
+                        stats.utility.hit_rate * 100.0,
+                        stats.utility.utility_ratio * 100.0,
                     );
                 }
             }

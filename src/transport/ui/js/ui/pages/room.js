@@ -102,7 +102,13 @@ export function Engine() {
   const store = useMemoryStore();
   const { writable, health } = useMemory((s) => ({ writable: canWrite(s), health: s.health }));
   const [manifest, setManifest] = useState(null);
-  useEffect(() => { store.client.modules().then((res) => setManifest(res.manifest), () => {}); }, [store]);
+  const [utility, setUtility] = useState(null);
+  useEffect(() => {
+    store.client.modules().then((res) => {
+      setManifest(res.manifest);
+      if (res.utility) setUtility(res.utility);
+    }, () => {});
+  }, [store]);
   const stages = useMemo(() => manifest && arrange(manifest), [manifest]);
   if (!stages || !health) return null;
   const change = async (id, mode) => {
@@ -112,6 +118,16 @@ export function Engine() {
   return html`<div class="engine">
     <p class="lead">A question passes through these parts. <b>Watch</b> lets a part run and be measured without changing any answer.</p>
     <${ModelsHealthPanel} title="Local models" />
+    ${utility && html`<section class="utility-summary"><h2>Recall utility</h2>
+      <div class="part">
+        <div>
+          <b>Closed-loop feedback</b>
+          <p>${utility.total_feedback > 0
+            ? `Hit rate ${(utility.hit_rate * 100).toFixed(1)}% · Utility ratio ${(utility.utility_ratio * 100).toFixed(1)}% (${utility.helpful_count} helpful, ${utility.unused_count} unused, ${utility.wrong_count} wrong, ${utility.outdated_count} outdated)`
+            : 'No recall feedback recorded yet. Agents report helpful, unused, wrong, or outdated recalls via memory_feedback.'}</p>
+        </div>
+      </div>
+    </section>`}
     ${stages.map((stage) => html`<section key=${stage.title}><h2>${stage.title}</h2>
       ${stage.parts.map((part) => html`<div class="part" key=${part.id} data-mode=${part.mode}>
         <div><b>${part.name}</b><p>${part.id === 'vector' && !health.embeddings_enabled ? 'Needs a meaning model. ' : ''}${part.about}</p><code title=${part.detail}>${part.id}</code></div>

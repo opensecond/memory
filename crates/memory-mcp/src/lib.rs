@@ -40,7 +40,7 @@ impl McpToolGroup {
         match tool_name {
             "memory_recall" | "memory_graph" | "memory_profile" | "memory_spaces" => Self::Recall,
             "memory_remember" | "memory_lesson" | "memory_forget" | "memory_consolidate"
-            | "memory_ingest" => Self::Remember,
+            | "memory_ingest" | "memory_feedback" => Self::Remember,
             t if t.starts_with("wiki_") => Self::Wiki,
             t if t.starts_with("doc_") || t.starts_with("chunk_") => Self::Documents,
             t if t.starts_with("ask_") || t.starts_with("chat_") => Self::Ask,

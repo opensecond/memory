@@ -205,9 +205,14 @@ export interface MemoryClient {
   link(payload: { space: string; from: string; to: string; kind: string; weight?: number; rationale?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
   unlink(payload: { space: string; from: string; to: string; kind: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
   lessons(space?: string, opts?: { signal?: AbortSignal }): Promise<{ lessons: unknown[] }>;
-  addLesson(payload: { space?: string; rule: string; standing?: boolean }, opts?: { signal?: AbortSignal }): Promise<unknown>;
-  promoteLesson(payload: { space: string; lesson_id: number }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  addLesson(payload: { space?: string; rule: string; standing?: boolean; trigger_signature?: string; environment_tags?: string[]; verified_steps?: string[]; anti_patterns?: string[]; source_fact_id?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  promoteLesson(payload: { space: string; lesson_id: number; rule?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
   dropLesson(payload: { space: string; lesson_id: number }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  lessonFeedback(payload: { space?: string; lesson_id: number; outcome: 'success' | 'failure'; note?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  matchPlaybooks(payload: { space?: string; spaces?: string[]; query: string; environment_tags?: string[]; limit?: number }, opts?: { signal?: AbortSignal }): Promise<{ matches: unknown[] }>;
+  forgetLesson(payload: { space?: string; lesson_id: number }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  feedback(payload: { space?: string; fact_ids: string[]; outcome: 'helpful' | 'unused' | 'wrong' | 'outdated'; reason?: string; replacement_value?: string; query?: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
+  feedbackStats(space?: string, opts?: { signal?: AbortSignal }): Promise<{ helpful_count: number; unused_count: number; wrong_count: number; outdated_count: number; total_feedback: number; hit_rate: number; utility_ratio: number; last_feedback_at?: number }>;
   conflicts(space?: string, opts?: { signal?: AbortSignal }): Promise<{ conflicts: unknown[] }>;
   resolveConflict(payload: { space: string; conflict_id: string; claim_id: string }, opts?: { signal?: AbortSignal }): Promise<unknown>;
   history(params?: { space?: string; limit?: number }, opts?: { signal?: AbortSignal }): Promise<{ entries: unknown[] }>;

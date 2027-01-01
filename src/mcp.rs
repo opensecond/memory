@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use crate::store::{MemoryEngine, now_unix_secs};
 use crate::types::{
-    AuthorityTier, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, IngestRequest,
-    LessonStatus, LogLessonRequest, RecallRequest, RememberLinkInput, RememberRequest,
+    AuthorityTier, FeedbackOutcome, FeedbackRequest, ForgetRequest, GraphLinkRequest,
+    GraphUpsertConceptRequest, IngestRequest, LessonStatus, LogLessonRequest, PlaybookOutcome,
+    RecallRequest, RememberLinkInput, RememberRequest,
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -51,6 +52,7 @@ const KNOWN_TOOLS: &[&str] = &[
     "memory_ingest",
     "memory_modules",
     "memory_consolidate",
+    "memory_feedback",
 ];
 
 const PARSE_ERROR: i64 = -32700;
@@ -243,6 +245,7 @@ impl McpServer {
             "memory_ingest" => self.tool_ingest(args).await,
             "memory_modules" => self.tool_modules(),
             "memory_consolidate" => self.tool_consolidate(args).await,
+            "memory_feedback" => self.tool_feedback(args),
             other => {
                 return jsonrpc_err(id, INVALID_PARAMS, &format!("unknown tool '{other}'"));
             }
@@ -632,11 +635,14 @@ impl McpServer {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn tool_lesson(&mut self, args: Value) -> Result<Value, String> {
         #[derive(Deserialize, Default)]
         struct Args {
             action: Option<String>,
             space: Option<String>,
+            #[serde(default)]
+            spaces: Vec<String>,
             lesson_id: Option<i64>,
             rule: Option<String>,
             said: Option<String>,
@@ -645,6 +651,18 @@ impl McpServer {
             status: Option<String>,
             #[serde(default)]
             standing: bool,
+            trigger_signature: Option<String>,
+            #[serde(default)]
+            environment_tags: Vec<String>,
+            #[serde(default)]
+            verified_steps: Vec<String>,
+            #[serde(default)]
+            anti_patterns: Vec<String>,
+            source_fact_id: Option<String>,
+            outcome: Option<String>,
+            note: Option<String>,
+            query: Option<String>,
+            limit: Option<usize>,
         }
         let parsed: Args = serde_json::from_value(args).map_err(|e| e.to_string())?;
         let action = parsed
@@ -677,6 +695,11 @@ impl McpServer {
                             wrong: parsed.wrong,
                             source: parsed.source,
                             standing: parsed.standing,
+                            trigger_signature: parsed.trigger_signature,
+                            environment_tags: parsed.environment_tags,
+                            verified_steps: parsed.verified_steps,
+                            anti_patterns: parsed.anti_patterns,
+                            source_fact_id: parsed.source_fact_id,
                         },
                         now,
                     )
@@ -708,10 +731,85 @@ impl McpServer {
                     .map_err(|e| e.to_string())?;
                 serde_json::to_value(record).map_err(|e| e.to_string())
             }
+            "forget" => {
+                let lesson_id = parsed
+                    .lesson_id
+                    .ok_or_else(|| "missing field 'lesson_id'".to_owned())?;
+                let record = self
+                    .engine
+                    .lesson_forget_at(parsed.space.as_deref(), lesson_id, now)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(record).map_err(|e| e.to_string())
+            }
+            "feedback" => {
+                let lesson_id = parsed
+                    .lesson_id
+                    .ok_or_else(|| "missing field 'lesson_id'".to_owned())?;
+                let raw_outcome = parsed.outcome.ok_or_else(|| {
+                    "missing field 'outcome' (expected success or failure)".to_owned()
+                })?;
+                let outcome: PlaybookOutcome = raw_outcome.parse()?;
+                let record = self
+                    .engine
+                    .lesson_feedback_at(
+                        parsed.space.as_deref(),
+                        lesson_id,
+                        outcome,
+                        parsed.note.as_deref().or(parsed.wrong.as_deref()),
+                        now,
+                    )
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(record).map_err(|e| e.to_string())
+            }
+            "match" => {
+                let query = parsed
+                    .query
+                    .ok_or_else(|| "missing field 'query'".to_owned())?;
+                let matches = self
+                    .engine
+                    .match_playbooks(
+                        parsed.space.as_deref(),
+                        &parsed.spaces,
+                        &query,
+                        &parsed.environment_tags,
+                        parsed.limit.unwrap_or(5),
+                    )
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_value(matches).map_err(|e| e.to_string())
+            }
             other => Err(format!(
-                "unsupported lesson action '{other}'; expected list, log, promote, or drop"
+                "unsupported lesson action '{other}'; expected list, log, promote, drop, feedback, match, or forget"
             )),
         }
+    }
+
+    fn tool_feedback(&mut self, args: Value) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        struct Args {
+            space: Option<String>,
+            fact_ids: Vec<String>,
+            outcome: String,
+            reason: Option<String>,
+            replacement_value: Option<String>,
+            query: Option<String>,
+        }
+        let parsed: Args = serde_json::from_value(args).map_err(|e| e.to_string())?;
+        let outcome: FeedbackOutcome = parsed.outcome.parse()?;
+        let receipt = self
+            .engine
+            .record_feedback_at(
+                FeedbackRequest {
+                    space: parsed.space,
+                    fact_ids: parsed.fact_ids,
+                    outcome,
+                    reason: parsed.reason,
+                    replacement_value: parsed.replacement_value,
+                    query: parsed.query,
+                },
+                now_unix_secs(),
+            )
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(receipt).map_err(|e| e.to_string())
     }
 
     fn tool_spaces(&self) -> Result<Value, String> {
@@ -769,6 +867,7 @@ impl McpServer {
 
     fn tool_modules(&self) -> Result<Value, String> {
         let manifest = self.engine.pipeline_manifest();
+        let utility = self.engine.utility_stats(None).unwrap_or_default();
         serde_json::to_value(json!({
             "default_space": self.engine.policy().default_space(),
             "write_space": self.engine.policy().write_space(),
@@ -779,6 +878,7 @@ impl McpServer {
             "extractor_enabled": self.engine.has_http_extractor(),
             "memory_model_enabled": self.engine.has_memory_model(),
             "memory_model": self.engine.memory_model().map(crate::pipeline::HttpMemoryModel::model_name),
+            "utility": utility,
             "manifest": manifest,
         }))
         .map_err(|e| e.to_string())
@@ -983,20 +1083,47 @@ fn handle_tools_list() -> Value {
         }),
         json!({
             "name": "memory_lesson",
-            "description": "List active lessons, log a new trial (or standing) correction rule, promote a trial rule to standing, or drop a rule within one Space.",
+            "description": "Manage lessons and structured versioned Procedural Playbooks: list, log (with optional trigger_signature, environment_tags, verified_steps, anti_patterns), promote, drop, record execution feedback (success/failure), match against a query/error signature, or permanently forget/scrub a lesson.",
             "annotations": { "readOnlyHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "log", "promote", "drop"] },
+                    "action": { "type": "string", "enum": ["list", "log", "promote", "drop", "feedback", "match", "forget"] },
                     "space": { "type": "string" },
+                    "spaces": { "type": "array", "items": { "type": "string" } },
                     "lesson_id": { "type": "integer" },
                     "rule": { "type": "string" },
                     "said": { "type": "string" },
                     "wrong": { "type": "string" },
                     "source": { "type": "string" },
                     "status": { "type": "string", "enum": ["active", "trial", "standing", "dropped", "all"] },
-                    "standing": { "type": "boolean" }
+                    "standing": { "type": "boolean" },
+                    "trigger_signature": { "type": "string", "description": "Error pattern, command signature, or task trigger that activates this playbook." },
+                    "environment_tags": { "type": "array", "items": { "type": "string" }, "description": "Environment tags (e.g. macos, linux, rust, ios, repo name)." },
+                    "verified_steps": { "type": "array", "items": { "type": "string" }, "description": "Ordered verified steps to execute when triggered." },
+                    "anti_patterns": { "type": "array", "items": { "type": "string" }, "description": "Explicit anti-patterns ('do not do X') surfaced as warnings." },
+                    "source_fact_id": { "type": "string", "description": "Optional fact ID linked to this playbook for cascading forget." },
+                    "outcome": { "type": "string", "enum": ["success", "failure"], "description": "Execution outcome when action='feedback'." },
+                    "note": { "type": "string" },
+                    "query": { "type": "string", "description": "Query or error text when action='match'." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 20 }
+                }
+            }
+        }),
+        json!({
+            "name": "memory_feedback",
+            "description": "Record closed-loop utility feedback for one or more recalled facts ('helpful', 'unused', 'wrong', or 'outdated'). 'helpful' reinforces FSRS-5 stability; 'unused' logs hit-rate telemetry without decay; 'wrong' and 'outdated' lower confidence, apply negative FSRS-5 feedback, and contest or AGM-supersede (when replacement_value is given) stale facts.",
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["fact_ids", "outcome"],
+                "properties": {
+                    "space": { "type": "string", "description": "Optional Space override (omit to resolve each fact's Space inside permitted Spaces)." },
+                    "fact_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "One or more recalled fact IDs being rated." },
+                    "outcome": { "type": "string", "enum": ["helpful", "unused", "wrong", "outdated"] },
+                    "reason": { "type": "string", "description": "Optional explanation recorded in feedback and revision audit logs." },
+                    "replacement_value": { "type": "string", "description": "Optional corrected value triggering AGM supersession when outcome is wrong/outdated on a single fact." },
+                    "query": { "type": "string", "description": "Optional originating recall query for hit-rate diagnostics." }
                 }
             }
         }),

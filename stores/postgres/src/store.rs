@@ -19,7 +19,7 @@ use crate::schema::{
 };
 use opensecond_memory_sdk::error::MemoryError;
 use opensecond_memory_sdk::space::normalize_space;
-use opensecond_memory_sdk::types::FactStatus;
+use opensecond_memory_sdk::types::{FactStatus, FactUtilityStats, FeedbackOutcome};
 
 /// Default Reciprocal Rank Fusion smoothing constant (`k`).
 pub const DEFAULT_RRF_K: f64 = 60.0;
@@ -1007,6 +1007,173 @@ impl PostgresMemoryStore {
             .await
             .map_err(|e| MemoryError::Storage(e.to_string()))?;
         row.as_ref().map(row_to_tombstone).transpose()
+    }
+
+    /// Records closed-loop utility feedback on a Postgres memory record, updating per-fact
+    /// utility counters, confidence, status (`contested` on `wrong`/`outdated`), and the
+    /// `recall_feedback` audit table in a single transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidSpace`], [`MemoryError::NotFound`], or [`MemoryError::Storage`].
+    pub async fn record_feedback(
+        &self,
+        space: &str,
+        fact_id: &str,
+        outcome: FeedbackOutcome,
+        reason: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<FactUtilityStats, MemoryError> {
+        let space_id = normalize_space(space)?;
+        let q = &self.quoted_schema;
+        let now = now_unix_secs();
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+
+        let select_sql = format!(
+            "SELECT confidence, status FROM {q}.memories WHERE space_id = $1 AND id = $2 FOR UPDATE"
+        );
+        let row = sqlx::query(AssertSqlSafe(select_sql))
+            .bind(&space_id)
+            .bind(fact_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?
+            .ok_or_else(|| {
+                MemoryError::NotFound(format!(
+                    "memory '{fact_id}' not found in space '{space_id}'"
+                ))
+            })?;
+
+        let current_conf: f64 = row
+            .try_get("confidence")
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+        let current_status: String = row
+            .try_get("status")
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+        let confidence_after = match outcome {
+            FeedbackOutcome::Helpful => (current_conf + 0.05).min(0.99),
+            FeedbackOutcome::Unused => current_conf,
+            FeedbackOutcome::Wrong => (current_conf * 0.40).max(0.10),
+            FeedbackOutcome::Outdated => (current_conf * 0.50).max(0.15),
+        };
+        let status_after = match outcome {
+            FeedbackOutcome::Wrong | FeedbackOutcome::Outdated => "contested",
+            FeedbackOutcome::Helpful | FeedbackOutcome::Unused => current_status.as_str(),
+        };
+        let counter_col = match outcome {
+            FeedbackOutcome::Helpful => "helpful_count",
+            FeedbackOutcome::Unused => "unused_count",
+            FeedbackOutcome::Wrong => "wrong_count",
+            FeedbackOutcome::Outdated => "outdated_count",
+        };
+        let update_sql = format!(
+            "UPDATE {q}.memories
+             SET {counter_col} = {counter_col} + 1,
+                 confidence = $1,
+                 status = $2,
+                 last_feedback_at = $3,
+                 updated_at = $3
+             WHERE space_id = $4 AND id = $5"
+        );
+        sqlx::query(AssertSqlSafe(update_sql))
+            .bind(confidence_after)
+            .bind(status_after)
+            .bind(now)
+            .bind(&space_id)
+            .bind(fact_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+
+        let feedback_id = format!("fb_{now}_{}", ID_COUNTER.fetch_add(1, Ordering::Relaxed));
+        let insert_sql = format!(
+            "INSERT INTO {q}.recall_feedback (
+                feedback_id, space_id, fact_id, outcome, reason, query,
+                confidence_after, status_after, recorded_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+        );
+        sqlx::query(AssertSqlSafe(insert_sql))
+            .bind(&feedback_id)
+            .bind(&space_id)
+            .bind(fact_id)
+            .bind(outcome.as_str())
+            .bind(reason)
+            .bind(query)
+            .bind(confidence_after)
+            .bind(status_after)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+
+        tx.commit()
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+
+        self.utility_stats(&space_id).await
+    }
+
+    /// Aggregates closed-loop recall utility telemetry for `space`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidSpace`] or [`MemoryError::Storage`].
+    pub async fn utility_stats(&self, space: &str) -> Result<FactUtilityStats, MemoryError> {
+        let space_id = normalize_space(space)?;
+        let q = &self.quoted_schema;
+        let sql = format!(
+            "SELECT COALESCE(SUM(helpful_count), 0)::BIGINT AS helpful,
+                    COALESCE(SUM(unused_count), 0)::BIGINT AS unused,
+                    COALESCE(SUM(wrong_count), 0)::BIGINT AS wrong,
+                    COALESCE(SUM(outdated_count), 0)::BIGINT AS outdated,
+                    MAX(last_feedback_at) AS last_feedback_at
+             FROM {q}.memories
+             WHERE space_id = $1"
+        );
+        let row = sqlx::query(AssertSqlSafe(sql))
+            .bind(&space_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+        let helpful =
+            u64::try_from(row.try_get::<i64, _>("helpful").unwrap_or(0).max(0)).unwrap_or(0);
+        let unused =
+            u64::try_from(row.try_get::<i64, _>("unused").unwrap_or(0).max(0)).unwrap_or(0);
+        let wrong = u64::try_from(row.try_get::<i64, _>("wrong").unwrap_or(0).max(0)).unwrap_or(0);
+        let outdated =
+            u64::try_from(row.try_get::<i64, _>("outdated").unwrap_or(0).max(0)).unwrap_or(0);
+        let last_feedback_at: Option<i64> = row.try_get("last_feedback_at").ok().flatten();
+        let total = helpful
+            .saturating_add(unused)
+            .saturating_add(wrong)
+            .saturating_add(outdated);
+        let decisive = helpful.saturating_add(wrong).saturating_add(outdated);
+        #[allow(clippy::cast_precision_loss)]
+        let hit_rate = if total == 0 {
+            0.0
+        } else {
+            ((helpful as f64) / (total as f64) * 10_000.0).round() / 10_000.0
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let utility_ratio = if decisive == 0 {
+            0.0
+        } else {
+            ((helpful as f64) / (decisive as f64) * 10_000.0).round() / 10_000.0
+        };
+        Ok(FactUtilityStats {
+            helpful_count: helpful,
+            unused_count: unused,
+            wrong_count: wrong,
+            outdated_count: outdated,
+            total_feedback: total,
+            hit_rate,
+            utility_ratio,
+            last_feedback_at,
+        })
     }
 }
 

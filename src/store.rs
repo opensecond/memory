@@ -22,7 +22,8 @@ use crate::cognition::{SpaceCognition, SpaceCognitionSnapshot};
 use crate::embed::{EmbedClient, EmbedConfig, cosine_similarity, decode_vector, encode_vector};
 use crate::error::MemoryError;
 use crate::mnemonic::{
-    apply_review, build_graph_view, evaluate_retention, health_str, initial_review, link_kind_str,
+    adjusted_confidence_after_feedback, apply_review, build_graph_view, compute_utility_stats,
+    evaluate_retention, feedback_to_fsrs_rating, health_str, initial_review, link_kind_str,
     make_concept_state, parse_link_kind, parse_review_outcome, spreading_activation,
 };
 use crate::pipeline::abstention::AbstentionGate;
@@ -39,15 +40,18 @@ use crate::pipeline::rerank::{HttpReranker, RerankConfig, Reranker};
 use crate::pipeline::retrievers::Retriever;
 use crate::pipeline::verifier::apply_recall_gate_hop;
 use crate::pipeline::{MemoryPipeline, PipelineManifest, PipelineRecallOutcome};
+use crate::procedural::{is_structured_playbook, normalize_env_tags};
 use crate::schema::init_connection;
 use crate::space::AccessPolicy;
 use crate::types::{
     AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, ConsolidationCursor,
-    ConsolidationReport, EpisodeCard, EpisodeItem, FactRecord, FactStatus, FactTrail,
-    ForgetReceipt, ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView,
-    LessonRecord, LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, ProfileView,
-    RecallHit, RecallRequest, RecallResponse, RememberReceipt, RememberRequest, RetentionItemView,
-    RetentionReviewReceipt, RevisionHistoryEntry, RollupKind, RollupsView, SpaceSummary,
+    ConsolidationReport, EpisodeCard, EpisodeItem, FactFeedbackItemResult, FactRecord, FactStatus,
+    FactTrail, FactUtilityStats, FeedbackOutcome, FeedbackReceipt, FeedbackRequest, ForgetReceipt,
+    ForgetRequest, GraphLinkRequest, GraphUpsertConceptRequest, GraphView, LessonRecord,
+    LessonStatus, LivingRollup, LogLessonRequest, MemoryStats, PlaybookMatch, PlaybookOutcome,
+    ProfileView, RecallHit, RecallRequest, RecallResponse, RememberReceipt, RememberRequest,
+    RetentionItemView, RetentionReviewReceipt, RevisionHistoryEntry, RollupKind, RollupsView,
+    SpaceSummary,
 };
 
 trait SqliteResultExt<T> {
@@ -1812,6 +1816,17 @@ impl MemoryEngine {
             )
             .db()?;
         self.scrub_consolidation_for_facts(&space, &[fact_id], now_secs)?;
+        self.conn
+            .execute(
+                "UPDATE lessons
+                 SET status = 'dropped', rule = '[forgotten]', said = NULL, wrong = NULL,
+                     trigger_signature = NULL, environment_tags_json = '[]',
+                     verified_steps_json = '[]', anti_patterns_json = '[]',
+                     source_fact_id = NULL, dropped_at = ?1, updated_at = ?1
+                 WHERE space = ?2 AND source_fact_id = ?3",
+                params![now_secs, space, fact_id],
+            )
+            .db()?;
 
         for peer_id in &restored_fact_ids {
             self.conn.execute(
@@ -2163,7 +2178,8 @@ impl MemoryEngine {
         Ok(changed > 0)
     }
 
-    /// Logs a new lesson/correction (trial by default, or standing if requested).
+    /// Logs a new lesson/correction or structured procedural playbook (trial by default, or
+    /// standing if requested).
     ///
     /// # Errors
     ///
@@ -2188,22 +2204,78 @@ impl MemoryEngine {
             LessonStatus::Trial
         };
         let promoted_at = req.standing.then_some(now_secs);
+        let last_verified_at = req.standing.then_some(now_secs);
         let source = req
             .source
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("mcp");
-        self.conn.execute(
-            "INSERT INTO lessons (space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, NULL)",
-            params![space, rule, req.said, req.wrong, status.as_str(), source, now_secs, promoted_at],
-        ).db()?;
+        let trigger_signature = req
+            .trigger_signature
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let env_tags = normalize_env_tags(&req.environment_tags);
+        let verified_steps: Vec<String> = req
+            .verified_steps
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let anti_patterns: Vec<String> = req
+            .anti_patterns
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let source_fact_id = req
+            .source_fact_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let env_json = serde_json::to_string(&env_tags)?;
+        let steps_json = serde_json::to_string(&verified_steps)?;
+        let anti_json = serde_json::to_string(&anti_patterns)?;
+
+        self.conn
+            .execute(
+                "INSERT INTO lessons (
+                    space, rule, said, wrong, status, source, created_at, updated_at,
+                    promoted_at, dropped_at, trigger_signature, environment_tags_json,
+                    verified_steps_json, anti_patterns_json, success_count, failure_count,
+                    last_verified_at, version, source_fact_id
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, NULL, ?9, ?10, ?11, ?12, 0, 0, ?13, 1, ?14
+                 )",
+                params![
+                    space,
+                    rule,
+                    req.said,
+                    req.wrong,
+                    status.as_str(),
+                    source,
+                    now_secs,
+                    promoted_at,
+                    trigger_signature,
+                    env_json,
+                    steps_json,
+                    anti_json,
+                    last_verified_at,
+                    source_fact_id,
+                ],
+            )
+            .db()?;
         let lesson_id = self.conn.last_insert_rowid();
         self.get_lesson(&space, lesson_id)
     }
 
-    /// Lists lessons in one Space filtered by status (`active`, `trial`, `standing`, `dropped`, `all`).
+    /// Lists lessons/playbooks in one Space filtered by status (`active`, `trial`, `standing`,
+    /// `dropped`, `all`).
     ///
     /// # Errors
     ///
@@ -2221,18 +2293,29 @@ impl MemoryEngine {
             .to_ascii_lowercase();
         let (sql, bind_status): (&str, Option<&str>) = match filter.as_str() {
             "active" => (
-                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
-                 FROM lessons WHERE space = ?1 AND status IN ('trial', 'standing') ORDER BY status ASC, lesson_id ASC",
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at,
+                        promoted_at, dropped_at, trigger_signature, environment_tags_json,
+                        verified_steps_json, anti_patterns_json, success_count, failure_count,
+                        last_verified_at, version, source_fact_id
+                 FROM lessons WHERE space = ?1 AND status IN ('trial', 'standing')
+                 ORDER BY status ASC, success_count DESC, lesson_id ASC",
                 None,
             ),
             "all" => (
-                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at,
+                        promoted_at, dropped_at, trigger_signature, environment_tags_json,
+                        verified_steps_json, anti_patterns_json, success_count, failure_count,
+                        last_verified_at, version, source_fact_id
                  FROM lessons WHERE space = ?1 ORDER BY lesson_id ASC",
                 None,
             ),
             "trial" | "standing" | "dropped" => (
-                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
-                 FROM lessons WHERE space = ?1 AND status = ?2 ORDER BY lesson_id ASC",
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at,
+                        promoted_at, dropped_at, trigger_signature, environment_tags_json,
+                        verified_steps_json, anti_patterns_json, success_count, failure_count,
+                        last_verified_at, version, source_fact_id
+                 FROM lessons WHERE space = ?1 AND status = ?2
+                 ORDER BY success_count DESC, lesson_id ASC",
                 Some(filter.as_str()),
             ),
             other => {
@@ -2272,17 +2355,25 @@ impl MemoryEngine {
         self.policy.assert_same_space(&space, &existing_space)?;
 
         if let Some(rule) = new_rule.map(str::trim).filter(|s| !s.is_empty()) {
-            self.conn.execute(
-                "UPDATE lessons SET rule = ?1, status = 'standing', promoted_at = ?2, dropped_at = NULL, updated_at = ?2
-                 WHERE space = ?3 AND lesson_id = ?4",
-                params![rule, now_secs, space, lesson_id],
-            ).db()?;
+            self.conn
+                .execute(
+                    "UPDATE lessons
+                     SET rule = ?1, status = 'standing', promoted_at = ?2, dropped_at = NULL,
+                         last_verified_at = ?2, version = version + 1, updated_at = ?2
+                     WHERE space = ?3 AND lesson_id = ?4",
+                    params![rule, now_secs, space, lesson_id],
+                )
+                .db()?;
         } else {
-            self.conn.execute(
-                "UPDATE lessons SET status = 'standing', promoted_at = ?1, dropped_at = NULL, updated_at = ?1
-                 WHERE space = ?2 AND lesson_id = ?3",
-                params![now_secs, space, lesson_id],
-            ).db()?;
+            self.conn
+                .execute(
+                    "UPDATE lessons
+                     SET status = 'standing', promoted_at = ?1, dropped_at = NULL,
+                         last_verified_at = ?1, updated_at = ?1
+                     WHERE space = ?2 AND lesson_id = ?3",
+                    params![now_secs, space, lesson_id],
+                )
+                .db()?;
         }
         self.get_lesson(&space, lesson_id)
     }
@@ -2305,11 +2396,566 @@ impl MemoryEngine {
         self.conn
             .execute(
                 "UPDATE lessons SET status = 'dropped', dropped_at = ?1, updated_at = ?1
-             WHERE space = ?2 AND lesson_id = ?3",
+                 WHERE space = ?2 AND lesson_id = ?3",
                 params![now_secs, space, lesson_id],
             )
             .db()?;
         self.get_lesson(&space, lesson_id)
+    }
+
+    /// Records a verified execution outcome (`success` or `failure`) against a procedural
+    /// playbook/lesson, automatically promoting proven trial playbooks (`success_count >= 2`
+    /// with `failure_count == 0`) to `standing`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, dropped lesson, or missing lesson.
+    pub fn lesson_feedback_at(
+        &mut self,
+        space_opt: Option<&str>,
+        lesson_id: i64,
+        outcome: PlaybookOutcome,
+        note: Option<&str>,
+        now_secs: i64,
+    ) -> Result<LessonRecord, MemoryError> {
+        let existing_space = self.lesson_space(lesson_id)?;
+        let space = if space_opt.is_some() {
+            let resolved = self.policy.resolve_write_space(space_opt)?;
+            self.policy.assert_same_space(&resolved, &existing_space)?;
+            resolved
+        } else {
+            self.policy.resolve_write_space(Some(&existing_space))?
+        };
+        let current = self.get_lesson(&space, lesson_id)?;
+        if current.status == LessonStatus::Dropped {
+            return Err(MemoryError::Conflict(format!(
+                "lesson #{lesson_id} is dropped and cannot receive playbook feedback"
+            )));
+        }
+
+        match outcome {
+            PlaybookOutcome::Success => {
+                let next_success = current.success_count.saturating_add(1);
+                let auto_promote = current.status == LessonStatus::Trial
+                    && next_success >= 2
+                    && current.failure_count == 0;
+                if auto_promote {
+                    self.conn
+                        .execute(
+                            "UPDATE lessons
+                             SET success_count = success_count + 1,
+                                 status = 'standing',
+                                 promoted_at = COALESCE(promoted_at, ?1),
+                                 last_verified_at = ?1,
+                                 updated_at = ?1
+                             WHERE space = ?2 AND lesson_id = ?3",
+                            params![now_secs, space, lesson_id],
+                        )
+                        .db()?;
+                } else {
+                    self.conn
+                        .execute(
+                            "UPDATE lessons
+                             SET success_count = success_count + 1,
+                                 last_verified_at = ?1,
+                                 updated_at = ?1
+                             WHERE space = ?2 AND lesson_id = ?3",
+                            params![now_secs, space, lesson_id],
+                        )
+                        .db()?;
+                }
+            }
+            PlaybookOutcome::Failure => {
+                let cleaned_note = note
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if let Some(reason) = cleaned_note {
+                    self.conn
+                        .execute(
+                            "UPDATE lessons
+                             SET failure_count = failure_count + 1,
+                                 wrong = ?1,
+                                 updated_at = ?2
+                             WHERE space = ?3 AND lesson_id = ?4",
+                            params![reason, now_secs, space, lesson_id],
+                        )
+                        .db()?;
+                } else {
+                    self.conn
+                        .execute(
+                            "UPDATE lessons
+                             SET failure_count = failure_count + 1,
+                                 updated_at = ?1
+                             WHERE space = ?2 AND lesson_id = ?3",
+                            params![now_secs, space, lesson_id],
+                        )
+                        .db()?;
+                }
+            }
+        }
+        self.get_lesson(&space, lesson_id)
+    }
+
+    /// Permanently scrubs and drops a lesson/playbook so it can never leak into recall, profiles,
+    /// or hook auto-surfacing (`0%` stale-lesson leakage).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, forbidden Space, or missing lesson.
+    pub fn lesson_forget_at(
+        &mut self,
+        space_opt: Option<&str>,
+        lesson_id: i64,
+        now_secs: i64,
+    ) -> Result<LessonRecord, MemoryError> {
+        let existing_space = self.lesson_space(lesson_id)?;
+        let space = if space_opt.is_some() {
+            let resolved = self.policy.resolve_write_space(space_opt)?;
+            self.policy.assert_same_space(&resolved, &existing_space)?;
+            resolved
+        } else {
+            self.policy.resolve_write_space(Some(&existing_space))?
+        };
+        self.conn
+            .execute(
+                "UPDATE lessons
+                 SET status = 'dropped',
+                     rule = '[forgotten]',
+                     said = NULL,
+                     wrong = NULL,
+                     trigger_signature = NULL,
+                     environment_tags_json = '[]',
+                     verified_steps_json = '[]',
+                     anti_patterns_json = '[]',
+                     source_fact_id = NULL,
+                     dropped_at = ?1,
+                     updated_at = ?1
+                 WHERE space = ?2 AND lesson_id = ?3",
+                params![now_secs, space, lesson_id],
+            )
+            .db()?;
+        self.get_lesson(&space, lesson_id)
+    }
+
+    /// Matches and ranks active procedural playbooks across permitted Spaces for `query` and
+    /// optional `env_tags`. Dropped/forgotten playbooks are strictly excluded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or storage failure.
+    pub fn match_playbooks(
+        &self,
+        space_opt: Option<&str>,
+        spaces: &[String],
+        query: &str,
+        env_tags: &[String],
+        limit: usize,
+    ) -> Result<Vec<PlaybookMatch>, MemoryError> {
+        let db_spaces = self.list_db_spaces()?;
+        let target_spaces = self
+            .policy
+            .resolve_read_spaces(space_opt, spaces, db_spaces)?;
+        let mut active_lessons = Vec::new();
+        for sp in &target_spaces {
+            if let Ok(mut rows) = self.lesson_list(Some(sp), Some("active")) {
+                active_lessons.append(&mut rows);
+            }
+        }
+        Ok(crate::procedural::match_playbooks(
+            query,
+            env_tags,
+            &active_lessons,
+            limit.clamp(1, 20),
+        ))
+    }
+
+    /// Records closed-loop utility feedback (`helpful`, `unused`, `wrong`, `outdated`) for one
+    /// or more recalled facts, updating FSRS-5 retention, confidence, and belief revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on read-only mode, empty `fact_ids`, forbidden Space, or DB error.
+    #[allow(clippy::too_many_lines, clippy::needless_pass_by_value)]
+    pub fn record_feedback_at(
+        &mut self,
+        req: FeedbackRequest,
+        now_secs: i64,
+    ) -> Result<FeedbackReceipt, MemoryError> {
+        if self.policy.is_readonly() {
+            return Err(MemoryError::ReadOnly);
+        }
+        let mut unique_ids = Vec::new();
+        let mut seen = BTreeSet::new();
+        for raw in &req.fact_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+                unique_ids.push(trimmed.to_owned());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Err(MemoryError::InvalidInput(
+                "fact_ids cannot be empty".to_owned(),
+            ));
+        }
+
+        let explicit_space = match req
+            .space
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(sp) => Some(self.policy.resolve_write_space(Some(sp))?),
+            None => None,
+        };
+        let reason_text = req
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(match req.outcome {
+                FeedbackOutcome::Helpful => "Confirmed helpful during recall",
+                FeedbackOutcome::Unused => "Returned during recall but unused",
+                FeedbackOutcome::Wrong => "Flagged incorrect by recall feedback",
+                FeedbackOutcome::Outdated => "Flagged outdated by recall feedback",
+            });
+        let replacement = req
+            .replacement_value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let query_str = req
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let mut applied = Vec::new();
+        let mut missing_fact_ids = Vec::new();
+
+        for fact_id in &unique_ids {
+            let resolved_space = if let Some(sp) = explicit_space.as_ref() {
+                sp.clone()
+            } else {
+                let maybe_space: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT space FROM facts WHERE id = ?1",
+                        [fact_id.as_str()],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .db()?;
+                let Some(found_space) = maybe_space else {
+                    missing_fact_ids.push(fact_id.clone());
+                    continue;
+                };
+                self.policy.resolve_write_space(Some(&found_space))?
+            };
+
+            let Some(fact) = self.get_fact_raw(&resolved_space, fact_id)? else {
+                missing_fact_ids.push(fact_id.clone());
+                continue;
+            };
+
+            let current_conf: f64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(confidence, 0.9) FROM facts WHERE space = ?1 AND id = ?2",
+                    params![resolved_space, fact_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .db()?
+                .unwrap_or_else(|| fact.authority.confidence());
+            let confidence_after = adjusted_confidence_after_feedback(current_conf, req.outcome);
+
+            let counter_col = match req.outcome {
+                FeedbackOutcome::Helpful => "helpful_count",
+                FeedbackOutcome::Unused => "unused_count",
+                FeedbackOutcome::Wrong => "wrong_count",
+                FeedbackOutcome::Outdated => "outdated_count",
+            };
+            let update_sql = format!(
+                "UPDATE facts
+                 SET {counter_col} = {counter_col} + 1,
+                     confidence = ?1,
+                     last_feedback_at = ?2,
+                     updated_at = CASE WHEN ?3 IN ('wrong', 'outdated') THEN ?2 ELSE updated_at END
+                 WHERE space = ?4 AND id = ?5"
+            );
+            self.conn
+                .execute(
+                    &update_sql,
+                    params![
+                        confidence_after,
+                        now_secs,
+                        req.outcome.as_str(),
+                        resolved_space,
+                        fact_id,
+                    ],
+                )
+                .db()?;
+
+            let mut fsrs_stability_days = None;
+            let mut fsrs_retrievability = None;
+            if let Some(rating) = feedback_to_fsrs_rating(req.outcome)
+                && let Some(row) = self.load_retention_row(&resolved_space, fact_id)?
+            {
+                let state = make_concept_state(
+                    &resolved_space,
+                    fact_id,
+                    row.difficulty,
+                    row.stability,
+                    row.last_review_at,
+                    row.next_due_at,
+                    row.review_count,
+                    row.lapses,
+                );
+                if let Ok((elapsed_days, fsrs_out)) = apply_review(
+                    state.memory,
+                    row.last_review_at,
+                    rating,
+                    now_secs,
+                    &self.params,
+                ) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let next_due = now_secs.saturating_add(
+                        ((fsrs_out.next_interval_days * SECONDS_PER_DAY).round() as i64).max(1),
+                    );
+                    let review_count = row.review_count.saturating_add(1);
+                    let lapses =
+                        if state.memory.is_some() && rating == opensecond_mnemonic::Rating::Again {
+                            row.lapses.saturating_add(1)
+                        } else {
+                            row.lapses
+                        };
+                    let outcome_label = format!("feedback:{}", req.outcome.as_str());
+                    self.conn
+                        .execute(
+                            "UPDATE retention_states SET
+                                difficulty = ?1, stability = ?2, last_retrievability = ?3,
+                                last_review_at = ?4, next_due_at = ?5, review_count = ?6,
+                                lapses = ?7, last_outcome = ?8, updated_at = ?4
+                             WHERE space = ?9 AND item_id = ?10",
+                            params![
+                                fsrs_out.state.difficulty,
+                                fsrs_out.state.stability,
+                                fsrs_out.retrievability_before,
+                                now_secs,
+                                next_due,
+                                review_count,
+                                lapses,
+                                outcome_label,
+                                resolved_space,
+                                fact_id,
+                            ],
+                        )
+                        .db()?;
+                    let review_id = format!("fbrev-{now_secs}-{review_count}-{fact_id}");
+                    self.conn
+                        .execute(
+                            "INSERT OR REPLACE INTO retention_reviews (
+                                review_id, space, item_id, outcome, rating, elapsed_days,
+                                retrievability_before, difficulty_after, stability_after,
+                                scheduled_interval_days, note, reviewed_at
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                            params![
+                                review_id,
+                                resolved_space,
+                                fact_id,
+                                outcome_label,
+                                rating.to_string(),
+                                elapsed_days,
+                                fsrs_out.retrievability_before,
+                                fsrs_out.state.difficulty,
+                                fsrs_out.state.stability,
+                                fsrs_out.next_interval_days,
+                                reason_text,
+                                now_secs,
+                            ],
+                        )
+                        .db()?;
+                    let updated_state = make_concept_state(
+                        &resolved_space,
+                        fact_id,
+                        Some(fsrs_out.state.difficulty),
+                        Some(fsrs_out.state.stability),
+                        Some(now_secs),
+                        Some(next_due),
+                        review_count,
+                        lapses,
+                    );
+                    fsrs_stability_days = Some(fsrs_out.state.stability);
+                    fsrs_retrievability =
+                        evaluate_retention(&updated_state, now_secs, &self.queue_policy).0;
+                }
+            }
+
+            let mut status_after = fact.status;
+            let mut superseded_by_fact_id = None;
+            let mut revision_receipt_id = None;
+
+            if matches!(
+                req.outcome,
+                FeedbackOutcome::Wrong | FeedbackOutcome::Outdated
+            ) {
+                if let Some(new_val) = replacement.as_ref().filter(|_| unique_ids.len() == 1) {
+                    let receipt = self.remember_at(
+                        RememberRequest {
+                            space: Some(resolved_space.clone()),
+                            subject: Some(fact.subject.clone()),
+                            attribute: Some(fact.attribute.clone()),
+                            value: new_val.clone(),
+                            title: Some(fact.title.clone()),
+                            category: Some(fact.category.clone()),
+                            authority: Some(fact.authority),
+                            source: Some("memory_feedback".to_owned()),
+                            evidence: Some(reason_text.to_owned()),
+                            tags: fact.tags.clone(),
+                            pinned: fact.pinned,
+                            valid_from: Some(now_secs.max(fact.valid_from.saturating_add(1))),
+                            valid_until: None,
+                            links: Vec::new(),
+                        },
+                        now_secs,
+                    )?;
+                    self.conn
+                        .execute(
+                            "UPDATE facts SET status = 'superseded', superseded_by = ?1, updated_at = ?2
+                             WHERE space = ?3 AND id = ?4",
+                            params![receipt.fact.id, now_secs, resolved_space, fact_id],
+                        )
+                        .db()?;
+                    self.delete_fts_row(&resolved_space, fact_id)?;
+                    self.scrub_consolidation_for_facts(
+                        &resolved_space,
+                        &[fact_id.as_str()],
+                        now_secs,
+                    )?;
+                    status_after = FactStatus::Superseded;
+                    superseded_by_fact_id = Some(receipt.fact.id);
+                    revision_receipt_id = Some(receipt.claim_id);
+                } else {
+                    let entry = self.with_cognition_mut(&resolved_space, now_secs, |cog| {
+                        cog.record_feedback_contest(
+                            fact_id,
+                            &fact.claim_id,
+                            &fact.slot_key,
+                            req.outcome,
+                            reason_text,
+                            now_secs,
+                        )
+                    })?;
+                    self.insert_revision_history(&entry)?;
+                    self.conn
+                        .execute(
+                            "UPDATE facts SET status = 'contested', updated_at = ?1
+                             WHERE space = ?2 AND id = ?3",
+                            params![now_secs, resolved_space, fact_id],
+                        )
+                        .db()?;
+                    self.delete_fts_row(&resolved_space, fact_id)?;
+                    self.scrub_consolidation_for_facts(
+                        &resolved_space,
+                        &[fact_id.as_str()],
+                        now_secs,
+                    )?;
+                    status_after = FactStatus::Contested;
+                    revision_receipt_id = Some(entry.receipt_id);
+                }
+            }
+
+            let fb_id = format!("fb-{now_secs}-{}-{}", applied.len(), fact_id);
+            self.conn
+                .execute(
+                    "INSERT INTO recall_feedback (
+                        feedback_id, space, fact_id, outcome, reason, query,
+                        confidence_after, status_after, recorded_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        fb_id,
+                        resolved_space,
+                        fact_id,
+                        req.outcome.as_str(),
+                        reason_text,
+                        query_str,
+                        confidence_after,
+                        status_after.as_str(),
+                        now_secs,
+                    ],
+                )
+                .db()?;
+
+            applied.push(FactFeedbackItemResult {
+                fact_id: fact_id.clone(),
+                space: resolved_space,
+                outcome: req.outcome,
+                status_after,
+                confidence_after,
+                superseded_by_fact_id,
+                fsrs_stability_days,
+                fsrs_retrievability,
+                revision_receipt_id,
+            });
+        }
+
+        let utility = self.utility_stats(explicit_space.as_deref())?;
+        Ok(FeedbackReceipt {
+            outcome: req.outcome,
+            applied,
+            missing_fact_ids,
+            utility,
+            recorded_at: now_secs,
+        })
+    }
+
+    /// Aggregates closed-loop recall utility telemetry (`helpful`, `unused`, `wrong`, `outdated`,
+    /// `hit_rate`, `utility_ratio`) for one Space or across all visible Spaces (`None` / `"*"`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError`] on forbidden Space or SQLite query failure.
+    pub fn utility_stats(&self, space_opt: Option<&str>) -> Result<FactUtilityStats, MemoryError> {
+        let trimmed = space_opt.map(str::trim).filter(|s| !s.is_empty());
+        let spaces = match trimmed {
+            None | Some("*") => self.visible_spaces()?,
+            Some(sp) => vec![self.policy.resolve_space(Some(sp))?],
+        };
+        let mut helpful = 0_u64;
+        let mut unused = 0_u64;
+        let mut wrong = 0_u64;
+        let mut outdated = 0_u64;
+        let mut last_fb: Option<i64> = None;
+
+        for sp in &spaces {
+            let (h, u, w, o, ts): (i64, i64, i64, i64, Option<i64>) = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(SUM(helpful_count), 0),
+                            COALESCE(SUM(unused_count), 0),
+                            COALESCE(SUM(wrong_count), 0),
+                            COALESCE(SUM(outdated_count), 0),
+                            MAX(last_feedback_at)
+                     FROM facts WHERE space = ?1",
+                    [sp],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .db()?;
+            helpful = helpful.saturating_add(u64::try_from(h.max(0)).unwrap_or(0));
+            unused = unused.saturating_add(u64::try_from(u.max(0)).unwrap_or(0));
+            wrong = wrong.saturating_add(u64::try_from(w.max(0)).unwrap_or(0));
+            outdated = outdated.saturating_add(u64::try_from(o.max(0)).unwrap_or(0));
+            if let Some(t) = ts {
+                last_fb = Some(last_fb.map_or(t, |cur| cur.max(t)));
+            }
+        }
+
+        Ok(compute_utility_stats(
+            helpful, unused, wrong, outdated, last_fb,
+        ))
     }
 
     /// Lists all visible Spaces filtered strictly by [`AccessPolicy`].
@@ -2471,6 +3117,13 @@ impl MemoryEngine {
             })
             .collect();
 
+        let utility = self.utility_stats(Some(&space))?;
+        let active_playbooks = self
+            .lesson_list(Some(&space), Some("active"))?
+            .iter()
+            .filter(|l| is_structured_playbook(l))
+            .count();
+
         Ok(MemoryStats {
             space,
             active_facts,
@@ -2489,6 +3142,8 @@ impl MemoryEngine {
             health_fading,
             health_due,
             due_queue,
+            utility,
+            active_playbooks,
         })
     }
 
@@ -4227,12 +4882,16 @@ impl MemoryEngine {
     fn get_lesson(&self, space: &str, lesson_id: i64) -> Result<LessonRecord, MemoryError> {
         self.conn
             .query_row(
-                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at, promoted_at, dropped_at
+                "SELECT lesson_id, space, rule, said, wrong, status, source, created_at, updated_at,
+                        promoted_at, dropped_at, trigger_signature, environment_tags_json,
+                        verified_steps_json, anti_patterns_json, success_count, failure_count,
+                        last_verified_at, version, source_fact_id
                  FROM lessons WHERE space = ?1 AND lesson_id = ?2",
                 params![space, lesson_id],
                 row_to_lesson,
             )
-            .optional().db()?
+            .optional()
+            .db()?
             .ok_or_else(|| {
                 MemoryError::NotFound(format!("lesson #{lesson_id} not found in space '{space}'"))
             })
@@ -4287,6 +4946,12 @@ fn row_to_fact(r: &rusqlite::Row<'_>) -> rusqlite::Result<FactRecord> {
 
 fn row_to_lesson(r: &rusqlite::Row<'_>) -> rusqlite::Result<LessonRecord> {
     let status_raw: String = r.get(5)?;
+    let env_json: String = r.get(12)?;
+    let steps_json: String = r.get(13)?;
+    let anti_json: String = r.get(14)?;
+    let success_raw: i64 = r.get(15)?;
+    let failure_raw: i64 = r.get(16)?;
+    let version_raw: i64 = r.get(18)?;
     Ok(LessonRecord {
         lesson_id: r.get(0)?,
         space: r.get(1)?,
@@ -4301,6 +4966,15 @@ fn row_to_lesson(r: &rusqlite::Row<'_>) -> rusqlite::Result<LessonRecord> {
         updated_at: r.get(8)?,
         promoted_at: r.get(9)?,
         dropped_at: r.get(10)?,
+        trigger_signature: r.get(11)?,
+        environment_tags: serde_json::from_str(&env_json).unwrap_or_default(),
+        verified_steps: serde_json::from_str(&steps_json).unwrap_or_default(),
+        anti_patterns: serde_json::from_str(&anti_json).unwrap_or_default(),
+        success_count: u64::try_from(success_raw.max(0)).unwrap_or(0),
+        failure_count: u64::try_from(failure_raw.max(0)).unwrap_or(0),
+        last_verified_at: r.get(17)?,
+        version: u32::try_from(version_raw.max(1)).unwrap_or(1),
+        source_fact_id: r.get(19)?,
     })
 }
 

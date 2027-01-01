@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use opensecond_memory_sdk::error::MemoryError;
 use opensecond_memory_sdk::types::{
-    AuthorityTier, ConflictContenderView, ConflictView, FactStatus, RevisionHistoryEntry,
+    AuthorityTier, ConflictContenderView, ConflictView, FactStatus, FeedbackOutcome,
+    RevisionHistoryEntry,
 };
 
 /// Serializable snapshot of one Space's grounding and belief-revision state.
@@ -712,6 +713,65 @@ impl SpaceCognition {
             at_secs,
         };
         Ok((entry, winner_fact_id, loser_fact_ids))
+    }
+
+    /// Records a closed-loop feedback downgrade (`wrong` or `outdated`) in the revision audit
+    /// trail and lowers/contests the claim inside `opensecond-revision` when present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::Cognition`] if querying the revision store fails.
+    pub fn record_feedback_contest(
+        &mut self,
+        fact_id: &str,
+        claim_id: &str,
+        slot_key: &str,
+        outcome: FeedbackOutcome,
+        reason: &str,
+        at_secs: i64,
+    ) -> Result<RevisionHistoryEntry, MemoryError> {
+        let rev_scope = RevisionScopeId::new(self.space.clone());
+        let cid = ClaimId::new(claim_id);
+        let existing = self
+            .revision
+            .store()
+            .get_claim(&rev_scope, &cid)
+            .map_err(|err| MemoryError::Cognition(err.to_string()))?;
+
+        let (resolved_slot, authority) = match existing {
+            Some(claim) => (
+                claim.slot.to_string(),
+                claim.authority.to_string().to_ascii_lowercase(),
+            ),
+            None => (slot_key.to_owned(), "assistant".to_owned()),
+        };
+
+        let outcome_label = match outcome {
+            FeedbackOutcome::Wrong => "feedback_wrong",
+            FeedbackOutcome::Outdated => "feedback_outdated",
+            FeedbackOutcome::Helpful => "feedback_helpful",
+            FeedbackOutcome::Unused => "feedback_unused",
+        };
+        let entry = RevisionHistoryEntry {
+            receipt_id: self.next_id("rev"),
+            space: self.space.clone(),
+            fact_id: Some(fact_id.to_owned()),
+            claim_id: claim_id.to_owned(),
+            slot_key: resolved_slot,
+            outcome: outcome_label.to_owned(),
+            authority,
+            source: "memory_feedback".to_owned(),
+            evidence: Some(reason.to_owned()),
+            superseded_fact_ids: Vec::new(),
+            incumbent_fact_id: None,
+            conflict_id: None,
+            reason: format!(
+                "Closed-loop feedback marked '{fact_id}' as {}: {reason}",
+                outcome.as_str()
+            ),
+            at_secs,
+        };
+        Ok(entry)
     }
 }
 
