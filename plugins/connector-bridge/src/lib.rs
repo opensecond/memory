@@ -227,7 +227,6 @@ impl ConnectorBridge {
     /// # Errors
     ///
     /// Returns [`MemoryError::InvalidInput`] if the binding has an empty `id` or `space`.
-    #[allow(clippy::too_many_lines)]
     pub fn plan_sync_batch(
         binding: &DataSourceBinding,
         run_id: &str,
@@ -237,12 +236,43 @@ impl ConnectorBridge {
         next_cursor: Option<String>,
         now_secs: i64,
     ) -> Result<SyncBatchPlan, MemoryError> {
+        Self::plan_sync_batch_with_switch(
+            binding,
+            run_id,
+            events,
+            deleted_external_ids,
+            existing_ids,
+            next_cursor,
+            now_secs,
+            true,
+        )
+    }
+
+    /// Plans one streaming sync page while enforcing the global memory switch (`memory_enabled`).
+    ///
+    /// When `memory_enabled` is `false` (or `binding.paused` is `true`), emits zero actions and
+    /// preserves the existing cursor with status `"paused"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidInput`] if the binding has an empty `id` or `space`.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub fn plan_sync_batch_with_switch(
+        binding: &DataSourceBinding,
+        run_id: &str,
+        events: &[SignalEvent],
+        deleted_external_ids: &[String],
+        existing_ids: &BTreeSet<String>,
+        next_cursor: Option<String>,
+        now_secs: i64,
+        memory_enabled: bool,
+    ) -> Result<SyncBatchPlan, MemoryError> {
         if binding.id.trim().is_empty() || binding.space.trim().is_empty() {
             return Err(MemoryError::InvalidInput(
                 "data source binding requires non-empty id and space".into(),
             ));
         }
-        if binding.paused {
+        if !memory_enabled || binding.paused {
             return Ok(SyncBatchPlan {
                 actions: Vec::new(),
                 log: SyncLogEntry {
@@ -443,10 +473,11 @@ mod tests {
             "ds:ds-conf:page-old".to_owned(),
             "ds:ds-conf:page-old#att-1".to_owned(),
         ]);
+        let events = [ev1, ev2];
         let plan = ConnectorBridge::plan_sync_batch(
             &binding,
             "run-1",
-            &[ev1, ev2],
+            &events,
             &["page-old".to_owned()],
             &existing,
             Some("cur-2".into()),
@@ -459,5 +490,21 @@ mod tests {
         assert_eq!(plan.log.upserted, 1);
         assert_eq!(plan.log.forgotten, 2); // page-old + page-old#att-1 subtree attachment!
         assert_eq!(plan.log.next_cursor.as_deref(), Some("cur-2"));
+
+        // Global memory switch off pauses sync even when the binding itself is active.
+        let paused_plan = ConnectorBridge::plan_sync_batch_with_switch(
+            &binding,
+            "run-2",
+            &events,
+            &["page-old".to_owned()],
+            &existing,
+            Some("cur-3".into()),
+            1001,
+            false,
+        )
+        .expect("paused plan");
+        assert_eq!(paused_plan.log.status, "paused");
+        assert_eq!(paused_plan.actions, Vec::new());
+        assert_eq!(paused_plan.log.next_cursor.as_deref(), Some("cur-1"));
     }
 }
