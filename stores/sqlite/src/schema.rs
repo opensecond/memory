@@ -211,6 +211,23 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
          CREATE INDEX IF NOT EXISTS retention_reviews_space_item_idx
              ON retention_reviews (space, item_id, reviewed_at DESC);
 
+         CREATE TABLE IF NOT EXISTS recall_feedback (
+             feedback_id TEXT PRIMARY KEY NOT NULL,
+             space TEXT NOT NULL,
+             fact_id TEXT NOT NULL,
+             outcome TEXT NOT NULL,
+             reason TEXT,
+             query TEXT,
+             confidence_after REAL,
+             status_after TEXT NOT NULL,
+             recorded_at INTEGER NOT NULL
+         );
+
+         CREATE INDEX IF NOT EXISTS recall_feedback_space_fact_idx
+             ON recall_feedback (space, fact_id, recorded_at DESC);
+         CREATE INDEX IF NOT EXISTS recall_feedback_space_time_idx
+             ON recall_feedback (space, recorded_at DESC);
+
          CREATE TABLE IF NOT EXISTS lessons (
              lesson_id INTEGER PRIMARY KEY AUTOINCREMENT,
              space TEXT NOT NULL,
@@ -222,7 +239,16 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
              created_at INTEGER NOT NULL,
              updated_at INTEGER NOT NULL,
              promoted_at INTEGER,
-             dropped_at INTEGER
+             dropped_at INTEGER,
+             trigger_signature TEXT,
+             environment_tags_json TEXT NOT NULL DEFAULT '[]',
+             verified_steps_json TEXT NOT NULL DEFAULT '[]',
+             anti_patterns_json TEXT NOT NULL DEFAULT '[]',
+             success_count INTEGER NOT NULL DEFAULT 0,
+             failure_count INTEGER NOT NULL DEFAULT 0,
+             last_verified_at INTEGER,
+             version INTEGER NOT NULL DEFAULT 1,
+             source_fact_id TEXT
          );
 
          CREATE INDEX IF NOT EXISTS lessons_space_status_idx
@@ -670,6 +696,71 @@ pub fn init_connection(conn: &Connection) -> Result<(), MemoryError> {
         [DEFAULT_SPACE],
     )
     .map_err(|e| MemoryError::Storage(e.to_string()))?;
+
+    // Idempotent column upgrades for existing SQLite databases (v0.1 / v0.2.x -> Phase 3).
+    for (table, col, def) in [
+        ("facts", "confidence", "REAL NOT NULL DEFAULT 0.9"),
+        ("facts", "helpful_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("facts", "unused_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("facts", "wrong_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("facts", "outdated_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("facts", "last_feedback_at", "INTEGER"),
+        ("lessons", "trigger_signature", "TEXT"),
+        (
+            "lessons",
+            "environment_tags_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "lessons",
+            "verified_steps_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "lessons",
+            "anti_patterns_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
+        ("lessons", "success_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("lessons", "failure_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("lessons", "last_verified_at", "INTEGER"),
+        ("lessons", "version", "INTEGER NOT NULL DEFAULT 1"),
+        ("lessons", "source_fact_id", "TEXT"),
+    ] {
+        ensure_column(conn, table, col, def)?;
+    }
+    Ok(())
+}
+
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), MemoryError> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = conn
+        .prepare(&pragma)
+        .map_err(|e| MemoryError::Storage(e.to_string()))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| MemoryError::Storage(e.to_string()))?;
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| MemoryError::Storage(e.to_string()))?
+    {
+        let name: String = row
+            .get(1)
+            .map_err(|e| MemoryError::Storage(e.to_string()))?;
+        if name == column {
+            return Ok(());
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
+    conn.execute(&alter, [])
+        .map_err(|e| MemoryError::Storage(e.to_string()))?;
     Ok(())
 }
 
@@ -743,6 +834,7 @@ mod tests {
             "embed_channels",
             "webhooks",
             "evaluation_runs",
+            "recall_feedback",
         ] {
             let exists: i64 = conn
                 .query_row(

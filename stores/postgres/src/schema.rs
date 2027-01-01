@@ -277,8 +277,60 @@ pub fn migration_statements(schema: &str) -> Result<Vec<String>, MemoryError> {
             confidence DOUBLE PRECISION NOT NULL DEFAULT 0.7,
             created_at BIGINT NOT NULL,
             updated_at BIGINT NOT NULL,
-            promoted_at BIGINT
+            promoted_at BIGINT,
+            dropped_at BIGINT,
+            trigger_signature TEXT,
+            environment_tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            verified_steps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            anti_patterns_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            success_count BIGINT NOT NULL DEFAULT 0,
+            failure_count BIGINT NOT NULL DEFAULT 0,
+            last_verified_at BIGINT,
+            version INTEGER NOT NULL DEFAULT 1,
+            source_fact_id TEXT
         )"
+    ));
+
+    stmts.push(format!(
+        "CREATE TABLE IF NOT EXISTS {q}.recall_feedback (
+            feedback_id TEXT PRIMARY KEY NOT NULL,
+            space_id TEXT NOT NULL,
+            fact_id TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            reason TEXT,
+            query TEXT,
+            confidence_after DOUBLE PRECISION,
+            status_after TEXT NOT NULL,
+            recorded_at BIGINT NOT NULL
+        )"
+    ));
+
+    stmts.push(format!(
+        "CREATE INDEX IF NOT EXISTS recall_feedback_space_fact_idx
+            ON {q}.recall_feedback (space_id, fact_id, recorded_at DESC)"
+    ));
+
+    stmts.push(format!(
+        "ALTER TABLE {q}.memories
+            ADD COLUMN IF NOT EXISTS helpful_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS unused_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS wrong_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS outdated_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS last_feedback_at BIGINT"
+    ));
+
+    stmts.push(format!(
+        "ALTER TABLE {q}.lessons
+            ADD COLUMN IF NOT EXISTS dropped_at BIGINT,
+            ADD COLUMN IF NOT EXISTS trigger_signature TEXT,
+            ADD COLUMN IF NOT EXISTS environment_tags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS verified_steps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS anti_patterns_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS success_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS failure_count BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS last_verified_at BIGINT,
+            ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS source_fact_id TEXT"
     ));
 
     // Enterprise Multi-Tenancy, ReBAC, API Keys, Settings & Audit
@@ -683,6 +735,11 @@ mod tests {
             public_stmts
                 .iter()
                 .any(|s| s.contains("\"public\".consolidation_cursors"))
+        );
+        assert!(
+            public_stmts
+                .iter()
+                .any(|s| s.contains("\"public\".recall_feedback"))
         );
 
         let custom_stmts = migration_statements("plugin_memory").unwrap();

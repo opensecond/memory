@@ -758,14 +758,14 @@ impl FromStr for LessonStatus {
     }
 }
 
-/// Persisted correction/lesson record.
+/// Persisted correction/lesson or structured procedural playbook record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonRecord {
-    /// Numeric lesson identifier.
+    /// Numeric lesson/playbook identifier.
     pub lesson_id: i64,
     /// Owning Space.
     pub space: String,
-    /// Concise actionable rule.
+    /// Concise actionable rule or playbook title.
     pub rule: String,
     /// Optional quote of what the user said.
     pub said: Option<String>,
@@ -783,14 +783,45 @@ pub struct LessonRecord {
     pub promoted_at: Option<i64>,
     /// Timestamp when dropped.
     pub dropped_at: Option<i64>,
+    /// Optional trigger pattern (error message, task intent, or command signature).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_signature: Option<String>,
+    /// Optional environment tags (`macos`, `linux`, `rust`, `ios`, repo name, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment_tags: Vec<String>,
+    /// Ordered verified procedural steps to follow when this playbook triggers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_steps: Vec<String>,
+    /// Explicit anti-patterns ("do not do X") surfaced as warnings in hooks and prompts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anti_patterns: Vec<String>,
+    /// Count of verified successful applications of this playbook.
+    #[serde(default)]
+    pub success_count: u64,
+    /// Count of observed failures when applying this playbook.
+    #[serde(default)]
+    pub failure_count: u64,
+    /// Timestamp when this playbook was last verified working (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<i64>,
+    /// Monotonic playbook version incremented when steps or rules are revised.
+    #[serde(default = "default_playbook_version")]
+    pub version: u32,
+    /// Optional linked source fact ID (forgetting that fact also scrubs this playbook).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fact_id: Option<String>,
 }
 
-/// Request payload for logging a new lesson/correction rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+const fn default_playbook_version() -> u32 {
+    1
+}
+
+/// Request payload for logging a new lesson/correction or structured procedural playbook.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogLessonRequest {
     /// Owning Space (defaults to server policy default).
     pub space: Option<String>,
-    /// Actionable rule text.
+    /// Actionable rule text or playbook summary.
     pub rule: String,
     /// Optional quote of what the user said.
     pub said: Option<String>,
@@ -801,6 +832,212 @@ pub struct LogLessonRequest {
     /// Record immediately as a standing rule instead of a trial rule.
     #[serde(default)]
     pub standing: bool,
+    /// Optional trigger pattern (error signature, command, or recurring task intent).
+    #[serde(default)]
+    pub trigger_signature: Option<String>,
+    /// Optional environment tags (OS, toolchain, repo, platform).
+    #[serde(default)]
+    pub environment_tags: Vec<String>,
+    /// Optional ordered verified steps for executing this playbook.
+    #[serde(default)]
+    pub verified_steps: Vec<String>,
+    /// Optional explicit anti-patterns to avoid.
+    #[serde(default)]
+    pub anti_patterns: Vec<String>,
+    /// Optional source fact ID linking this playbook to a memory fact for cascading unlearning.
+    #[serde(default)]
+    pub source_fact_id: Option<String>,
+}
+
+/// Execution outcome recorded against a procedural playbook/lesson.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybookOutcome {
+    /// Applying the playbook succeeded.
+    Success,
+    /// Applying the playbook failed or needed revision.
+    Failure,
+}
+
+impl PlaybookOutcome {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+impl fmt::Display for PlaybookOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PlaybookOutcome {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "success" | "pass" | "passed" | "ok" | "worked" => Ok(Self::Success),
+            "failure" | "fail" | "failed" | "broken" => Ok(Self::Failure),
+            other => Err(format!(
+                "unknown playbook outcome '{other}'; expected success or failure"
+            )),
+        }
+    }
+}
+
+/// One ranked procedural playbook match returned for a query or prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybookMatch {
+    /// Matched active playbook/lesson record.
+    pub lesson: LessonRecord,
+    /// Combined relevance + reliability score (`> 0.0`).
+    pub score: f64,
+    /// Reliability score in `[0.0, 1.0]` derived from `success_count`/`failure_count`.
+    pub reliability: f64,
+    /// True when the query matched the playbook's `trigger_signature`.
+    pub matched_trigger: bool,
+    /// Environment tags that overlapped with the caller's environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_env_tags: Vec<String>,
+}
+
+/// Closed-loop utility feedback outcome recorded for recalled facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackOutcome {
+    /// Recalled memory helped solve the task (reinforces FSRS-5 stability/retrievability).
+    Helpful,
+    /// Recalled memory was shown but not used (telemetry only; no destructive decay).
+    Unused,
+    /// Recalled memory was inaccurate (lowers confidence, negative FSRS-5, contests/supersedes).
+    Wrong,
+    /// Recalled memory is stale (lowers confidence, negative FSRS-5, contests/supersedes).
+    Outdated,
+}
+
+impl FeedbackOutcome {
+    /// Canonical lowercase wire label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Helpful => "helpful",
+            Self::Unused => "unused",
+            Self::Wrong => "wrong",
+            Self::Outdated => "outdated",
+        }
+    }
+}
+
+impl fmt::Display for FeedbackOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for FeedbackOutcome {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "helpful" | "useful" | "used" | "good" => Ok(Self::Helpful),
+            "unused" | "ignored" | "neutral" => Ok(Self::Unused),
+            "wrong" | "incorrect" | "false" => Ok(Self::Wrong),
+            "outdated" | "stale" | "obsolete" => Ok(Self::Outdated),
+            other => Err(format!(
+                "unknown feedback outcome '{other}'; expected one of: helpful, unused, wrong, outdated"
+            )),
+        }
+    }
+}
+
+/// Aggregate closed-loop recall utility telemetry for a Space or across visible Spaces.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FactUtilityStats {
+    /// Total `helpful` feedback signals recorded.
+    pub helpful_count: u64,
+    /// Total `unused` feedback signals recorded.
+    pub unused_count: u64,
+    /// Total `wrong` feedback signals recorded.
+    pub wrong_count: u64,
+    /// Total `outdated` feedback signals recorded.
+    pub outdated_count: u64,
+    /// Total feedback events recorded across all outcomes.
+    pub total_feedback: u64,
+    /// Recall hit rate (`helpful / total_feedback` in `[0.0, 1.0]`, `0.0` when no feedback yet).
+    pub hit_rate: f64,
+    /// Decisive utility ratio (`helpful / (helpful + wrong + outdated)` in `[0.0, 1.0]`).
+    pub utility_ratio: f64,
+    /// Timestamp of the most recent feedback event (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_feedback_at: Option<i64>,
+}
+
+/// Request payload for closed-loop utility feedback on recalled facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackRequest {
+    /// Optional target Space (if omitted, resolves each fact's Space inside permitted Spaces).
+    pub space: Option<String>,
+    /// One or more recalled fact IDs being rated.
+    pub fact_ids: Vec<String>,
+    /// Outcome observed (`helpful`, `unused`, `wrong`, `outdated`).
+    pub outcome: FeedbackOutcome,
+    /// Optional explanation or context recorded in feedback & revision logs.
+    pub reason: Option<String>,
+    /// Optional replacement value; when supplied with `wrong`/`outdated` on a single fact,
+    /// triggers AGM supersession on the same `(subject, attribute)` slot.
+    #[serde(default)]
+    pub replacement_value: Option<String>,
+    /// Optional originating query string for hit-rate diagnostics.
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+/// Per-fact state transition produced by [`FeedbackRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FactFeedbackItemResult {
+    /// Rated fact identifier.
+    pub fact_id: String,
+    /// Owning Space.
+    pub space: String,
+    /// Applied feedback outcome.
+    pub outcome: FeedbackOutcome,
+    /// Resulting lifecycle status after feedback.
+    pub status_after: FactStatus,
+    /// Resulting confidence score in `[0.0, 1.0]`.
+    pub confidence_after: f64,
+    /// Replacement fact ID when AGM supersession was triggered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by_fact_id: Option<String>,
+    /// Updated FSRS-5 stability in days, if tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fsrs_stability_days: Option<f64>,
+    /// Updated FSRS-5 retrievability, if tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fsrs_retrievability: Option<f64>,
+    /// Optional revision audit receipt ID emitted for `wrong`/`outdated` transitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_receipt_id: Option<String>,
+}
+
+/// Receipt returned after recording closed-loop utility feedback.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackReceipt {
+    /// Applied feedback outcome.
+    pub outcome: FeedbackOutcome,
+    /// Per-fact updates successfully applied.
+    pub applied: Vec<FactFeedbackItemResult>,
+    /// Fact IDs that were not found inside permitted Spaces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_fact_ids: Vec<String>,
+    /// Updated aggregate utility statistics across the affected Space(s).
+    pub utility: FactUtilityStats,
+    /// Timestamp when feedback was recorded (Unix seconds).
+    pub recorded_at: i64,
 }
 
 /// Synthesized Space memory profile ready for prompt injection.
@@ -878,6 +1115,12 @@ pub struct MemoryStats {
     pub health_due: usize,
     /// Items ordered for active recall review by `opensecond-mnemonic`.
     pub due_queue: Vec<RetentionItemView>,
+    /// Closed-loop recall utility telemetry for this Space.
+    #[serde(default)]
+    pub utility: FactUtilityStats,
+    /// Number of active structured procedural playbooks (lessons with trigger/steps/anti-patterns).
+    #[serde(default)]
+    pub active_playbooks: usize,
 }
 
 /// Kind of Level-2 living rollup synthesized during hierarchical consolidation.

@@ -26,9 +26,10 @@ use crate::store::{MAX_LISTED_FACTS, MemoryEngine, now_unix_secs};
 use crate::transport::http::{HttpState, check_auth, unauthorized};
 use crate::transport::models_health::ConfiguredModelsSnapshot;
 use crate::types::{
-    AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, ForgetRequest,
-    GraphLinkRequest, IngestRequest, LessonRecord, LogLessonRequest, RecallRequest,
-    RememberLinkInput, RememberRequest, RetentionItemView, RevisionHistoryEntry,
+    AuthorityTier, ConceptEdgeView, ConceptNodeView, ConflictView, FactRecord, FeedbackOutcome,
+    FeedbackRequest, ForgetRequest, GraphLinkRequest, IngestRequest, LessonRecord,
+    LogLessonRequest, PlaybookOutcome, RecallRequest, RememberLinkInput, RememberRequest,
+    RetentionItemView, RevisionHistoryEntry,
 };
 
 mod assets;
@@ -65,6 +66,11 @@ pub(crate) fn ui_routes() -> Router<HttpState> {
         )
         .route("/api/lessons/promote", post(promote_lesson_handler))
         .route("/api/lessons/drop", post(drop_lesson_handler))
+        .route("/api/lessons/feedback", post(feedback_lesson_handler))
+        .route("/api/lessons/match", post(match_playbooks_handler))
+        .route("/api/lessons/forget", post(forget_lesson_handler))
+        .route("/api/feedback", post(feedback_handler))
+        .route("/api/feedback/stats", get(feedback_stats_handler))
         .route("/api/conflicts", get(conflicts_handler))
         .route("/api/conflicts/resolve", post(resolve_conflict_handler))
         .route("/api/history", get(history_handler))
@@ -175,6 +181,9 @@ async fn overview_handler(
     fading_items.truncate(20);
 
     let manifest = engine.pipeline_manifest();
+    let utility = engine
+        .utility_stats(query.space.as_deref())
+        .unwrap_or_default();
     let mut health = state.health.clone();
     let memory_enabled = match engine.is_memory_enabled() {
         Ok(live) => {
@@ -188,6 +197,7 @@ async fn overview_handler(
         "health": health,
         "auth_required": state.auth_token.is_some(),
         "spaces": spaces,
+        "utility": utility,
         "totals": {
             "spaces": target_spaces.len(),
             "active_facts": total_active_facts,
@@ -795,6 +805,14 @@ struct LogLessonBody {
     wrong: Option<String>,
     #[serde(default)]
     standing: bool,
+    trigger_signature: Option<String>,
+    #[serde(default)]
+    environment_tags: Vec<String>,
+    #[serde(default)]
+    verified_steps: Vec<String>,
+    #[serde(default)]
+    anti_patterns: Vec<String>,
+    source_fact_id: Option<String>,
 }
 
 async fn log_lesson_handler(
@@ -814,6 +832,11 @@ async fn log_lesson_handler(
             wrong: body.wrong,
             source: Some("ui".to_owned()),
             standing: body.standing,
+            trigger_signature: body.trigger_signature,
+            environment_tags: body.environment_tags,
+            verified_steps: body.verified_steps,
+            anti_patterns: body.anti_patterns,
+            source_fact_id: body.source_fact_id,
         },
         now_unix_secs(),
     ) {
@@ -863,6 +886,149 @@ async fn drop_lesson_handler(
         .lesson_drop_at(body.space.as_deref(), body.lesson_id, now_unix_secs())
     {
         Ok(rec) => (StatusCode::OK, axum::Json(rec)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LessonFeedbackBody {
+    space: Option<String>,
+    lesson_id: i64,
+    outcome: String,
+    note: Option<String>,
+}
+
+async fn feedback_lesson_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<LessonFeedbackBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let outcome: PlaybookOutcome = match body.outcome.parse() {
+        Ok(v) => v,
+        Err(err) => return api_error(&MemoryError::InvalidInput(err)),
+    };
+    let mut guard = state.server.lock().await;
+    match guard.engine_mut().lesson_feedback_at(
+        body.space.as_deref(),
+        body.lesson_id,
+        outcome,
+        body.note.as_deref(),
+        now_unix_secs(),
+    ) {
+        Ok(rec) => (StatusCode::OK, axum::Json(rec)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MatchPlaybooksBody {
+    space: Option<String>,
+    #[serde(default)]
+    spaces: Vec<String>,
+    query: String,
+    #[serde(default)]
+    environment_tags: Vec<String>,
+    limit: Option<usize>,
+}
+
+async fn match_playbooks_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<MatchPlaybooksBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard.engine().match_playbooks(
+        body.space.as_deref(),
+        &body.spaces,
+        &body.query,
+        &body.environment_tags,
+        body.limit.unwrap_or(5),
+    ) {
+        Ok(matches) => (StatusCode::OK, axum::Json(json!({ "matches": matches }))).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+async fn forget_lesson_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<LessonActionBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let mut guard = state.server.lock().await;
+    match guard.engine_mut().lesson_forget_at(
+        body.space.as_deref(),
+        body.lesson_id,
+        now_unix_secs(),
+    ) {
+        Ok(rec) => (StatusCode::OK, axum::Json(rec)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FeedbackBody {
+    space: Option<String>,
+    fact_ids: Vec<String>,
+    outcome: String,
+    reason: Option<String>,
+    replacement_value: Option<String>,
+    query: Option<String>,
+}
+
+async fn feedback_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<FeedbackBody>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let outcome: FeedbackOutcome = match body.outcome.parse() {
+        Ok(v) => v,
+        Err(err) => return api_error(&MemoryError::InvalidInput(err)),
+    };
+    let mut guard = state.server.lock().await;
+    match guard.engine().is_memory_enabled() {
+        Ok(true) => {}
+        Ok(false) => return api_error(&MemoryError::MemoryOff),
+        Err(err) => return api_error(&err),
+    }
+    match guard.engine_mut().record_feedback_at(
+        FeedbackRequest {
+            space: body.space,
+            fact_ids: body.fact_ids,
+            outcome,
+            reason: body.reason,
+            replacement_value: body.replacement_value,
+            query: body.query,
+        },
+        now_unix_secs(),
+    ) {
+        Ok(receipt) => (StatusCode::OK, axum::Json(receipt)).into_response(),
+        Err(err) => api_error(&err),
+    }
+}
+
+async fn feedback_stats_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Query(query): Query<SpaceQuery>,
+) -> Response {
+    if !check_auth(&headers, state.auth_token.as_ref()) {
+        return unauthorized();
+    }
+    let guard = state.server.lock().await;
+    match guard.engine().utility_stats(query.space.as_deref()) {
+        Ok(utility) => (StatusCode::OK, axum::Json(utility)).into_response(),
         Err(err) => api_error(&err),
     }
 }
@@ -1007,10 +1173,12 @@ async fn modules_handler(State(state): State<HttpState>, headers: HeaderMap) -> 
     }
     let guard = state.server.lock().await;
     let engine = guard.engine();
+    let utility = engine.utility_stats(None).unwrap_or_default();
     (
         StatusCode::OK,
         axum::Json(json!({
             "health": state.health,
+            "utility": utility,
             "manifest": engine.pipeline_manifest(),
         })),
     )

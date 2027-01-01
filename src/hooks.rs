@@ -10,8 +10,11 @@ use serde_json::json;
 use crate::error::MemoryError;
 use crate::pipeline::extractor::HttpFactExtractor;
 use crate::pipeline::intent::{QueryIntent, classify_query_intent};
+use crate::procedural::{
+    is_structured_playbook, playbook_reliability_score, render_playbooks_for_hook,
+};
 use crate::store::{MemoryEngine, now_unix_secs};
-use crate::types::{IngestRequest, RecallRequest};
+use crate::types::{IngestRequest, PlaybookMatch, RecallRequest};
 
 /// Output format emitted by `opensecond-memory hook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -80,6 +83,7 @@ pub fn derive_project_space(cwd: &str) -> Option<String> {
 /// # Errors
 ///
 /// Returns [`MemoryError`] on storage or policy failure.
+#[allow(clippy::too_many_lines)]
 pub fn run_session_start(
     engine: &MemoryEngine,
     active_space: Option<&str>,
@@ -122,6 +126,44 @@ pub fn run_session_start(
         });
     }
 
+    let mut top_playbooks: Vec<PlaybookMatch> = Vec::new();
+    for sp in &ordered {
+        if let Ok(lessons) = engine.lesson_list(Some(sp), Some("active")) {
+            for lesson in lessons {
+                if !is_structured_playbook(&lesson) {
+                    continue;
+                }
+                let reliability = playbook_reliability_score(&lesson);
+                let active_boost = if active_space.is_some_and(|a| a == lesson.space) {
+                    0.25
+                } else {
+                    0.0
+                };
+                top_playbooks.push(PlaybookMatch {
+                    score: reliability + active_boost,
+                    reliability,
+                    matched_trigger: false,
+                    matched_env_tags: Vec::new(),
+                    lesson,
+                });
+            }
+        }
+    }
+    top_playbooks.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.lesson.success_count.cmp(&a.lesson.success_count))
+            .then_with(|| a.lesson.lesson_id.cmp(&b.lesson.lesson_id))
+    });
+    top_playbooks.truncate(4);
+
+    let playbooks_block = if top_playbooks.is_empty() {
+        String::new()
+    } else {
+        render_playbooks_for_hook(&top_playbooks, (max_chars / 3).clamp(240, 1400))
+    };
+    let profile_budget_chars = max_chars.saturating_sub(playbooks_block.len() + 32);
+
     let per_space_tokens = (max_tokens / ordered.len().min(4)).clamp(150, max_tokens);
     let mut out = String::from("<opensecond-memory-context>\n");
     let mut count = 0_usize;
@@ -135,7 +177,7 @@ pub fn run_session_start(
             continue;
         }
         count += total_items;
-        let remaining = max_chars.saturating_sub(out.len() + 32);
+        let remaining = profile_budget_chars.saturating_sub(out.len() + 32);
         if remaining < 80 {
             break;
         }
@@ -143,6 +185,10 @@ pub fn run_session_start(
         let _ = writeln!(out, "{snippet}\n");
     }
     out.push_str("</opensecond-memory-context>");
+    if !playbooks_block.is_empty() {
+        let _ = write!(out, "\n{playbooks_block}");
+        count += top_playbooks.len();
+    }
 
     if count == 0 {
         return Ok(HookResult {
@@ -219,7 +265,20 @@ pub async fn run_user_prompt(
         })
         .await?;
 
-    if resp.abstained || resp.hits.is_empty() {
+    let mut env_tags = vec![std::env::consts::OS.to_owned()];
+    if let Some(sp) = active_space.map(str::trim).filter(|s| !s.is_empty()) {
+        env_tags.push(sp.to_owned());
+        if let Some(proj) = sp.strip_prefix("proj:") {
+            env_tags.push(proj.to_owned());
+        }
+    }
+    let playbooks = engine
+        .match_playbooks(None, &["*".to_owned()], trimmed, &env_tags, 3)
+        .unwrap_or_default();
+    let playbooks_block = render_playbooks_for_hook(&playbooks, 1200);
+
+    let has_memory_hits = !resp.abstained && !resp.hits.is_empty();
+    if !has_memory_hits && playbooks_block.is_empty() {
         return Ok(HookResult {
             event: "user_prompt".to_owned(),
             skipped: true,
@@ -231,23 +290,35 @@ pub async fn run_user_prompt(
         });
     }
 
-    let mut out = String::from("<opensecond-memory-recall>\n");
-    for hit in &resp.hits {
-        let val: String = hit.fact.value.chars().take(280).collect();
-        let _ = writeln!(
-            out,
-            "- [space:{} | score:{:.2} | {}] {}: {}",
-            hit.fact.space, hit.score, hit.fact.category, hit.fact.title, val
-        );
+    let mut out = String::new();
+    let mut count = 0_usize;
+    if has_memory_hits {
+        out.push_str("<opensecond-memory-recall>\n");
+        for hit in &resp.hits {
+            let val: String = hit.fact.value.chars().take(280).collect();
+            let _ = writeln!(
+                out,
+                "- [space:{} | score:{:.2} | {}] {}: {}",
+                hit.fact.space, hit.score, hit.fact.category, hit.fact.title, val
+            );
+        }
+        out.push_str("</opensecond-memory-recall>");
+        count += resp.hits.len();
     }
-    out.push_str("</opensecond-memory-recall>");
+    if !playbooks_block.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&playbooks_block);
+        count += playbooks.len();
+    }
 
     Ok(HookResult {
         event: "user_prompt".to_owned(),
         skipped: false,
         reason: None,
         context: out,
-        count: resp.hits.len(),
+        count,
     })
 }
 

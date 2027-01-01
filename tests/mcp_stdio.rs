@@ -86,6 +86,7 @@ fn stdio_mcp_roundtrip_all_tools_resources_and_space_enforcement() {
             "memory_forget",
             "memory_graph",
             "memory_lesson",
+            "memory_feedback",
             "memory_spaces",
             "memory_ingest",
             "memory_modules",

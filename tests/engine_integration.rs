@@ -225,6 +225,7 @@ fn strict_space_isolation_and_readonly_enforcement() {
                     wrong: None,
                     source: None,
                     standing: false,
+                    ..Default::default()
                 },
                 DAY0,
             )
@@ -339,7 +340,8 @@ fn strict_space_isolation_and_readonly_enforcement() {
                 said: None,
                 wrong: None,
                 source: None,
-                standing: false
+                standing: false,
+                ..Default::default()
             },
             DAY0
         )
@@ -486,6 +488,7 @@ fn lessons_log_surface_promote_and_drop() {
                 wrong: Some("forgot rustfmt".to_owned()),
                 source: Some("test".to_owned()),
                 standing: false,
+                ..Default::default()
             },
             DAY0,
         )
