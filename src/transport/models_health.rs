@@ -1,9 +1,9 @@
 //! Live model health probing for `GET /api/models/health`.
 //!
-//! Probes every required local model endpoint concurrently (without holding the engine mutex)
-//! and checks whether the recommended GGUF weights exist in the local models directory so
-//! first-time installers and Studio users immediately see what is ready, loading, unreachable,
-//! downloaded, or still missing.
+//! Probes every configured local model endpoint concurrently (without holding the engine mutex)
+//! and checks whether the recommended GGUF weights exist in the local models directory, so that
+//! people who use the models see what is ready, loading, unreachable, downloaded, or missing. The
+//! memory works without any of them.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -137,8 +137,8 @@ struct ModelCatalogEntry {
 
 const EMBEDDINGS_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     id: "embeddings",
-    label: "Embeddings",
-    role: "Dense semantic vectors for meaning-based recall across languages.",
+    label: "Meaning",
+    role: "Finds what was said in other words, or in another language.",
     required: true,
     recommended_model: "embeddinggemma-300M",
     filename: "embeddinggemma-300M-Q8_0.gguf",
@@ -152,8 +152,8 @@ const EMBEDDINGS_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
 
 const RERANKER_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     id: "reranker",
-    label: "Cross-Encoder Reranker",
-    role: "Stage-2 precision re-scoring and calibrated abstention.",
+    label: "Second look",
+    role: "Reads every hit next to your question, sorts them again, and can conclude that nothing fits.",
     required: true,
     recommended_model: "bge-reranker-v2-m3",
     filename: "bge-reranker-v2-m3-Q8_0.gguf",
@@ -167,8 +167,8 @@ const RERANKER_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
 
 const MEMORY_MODEL_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     id: "memory_model",
-    label: "Cognitive Memory 4B",
-    role: "Local [OBSERVE], [REFLECT] living memory cards, and [RECALL_GATE] routing (EN / AR / Code).",
+    label: "Our own 4B model",
+    role: "Looks once more when the first hits miss something, and sums up what belongs together.",
     required: true,
     recommended_model: "opensecond-memory-4b-v1",
     filename: "opensecond-memory-4b-v1-Q4_K_M.gguf",
@@ -182,8 +182,8 @@ const MEMORY_MODEL_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
 
 const EXTRACTOR_CATALOG: ModelCatalogEntry = ModelCatalogEntry {
     id: "extractor",
-    label: "Fact Extractor",
-    role: "Optional write-time chat-completions fact distiller for custom pipelines.",
+    label: "Fact extractor",
+    role: "Takes single facts out of longer texts while they are saved.",
     required: false,
     recommended_model: "opensecond-memory-4b-v1",
     filename: "opensecond-memory-4b-v1-Q4_K_M.gguf",
@@ -490,7 +490,7 @@ fn extract_origin(raw: &str) -> Option<String> {
 }
 
 /// Sanitizes an endpoint URL for UI display by removing userinfo, query parameters, and fragments.
-fn sanitize_endpoint(raw: &str) -> String {
+pub(crate) fn sanitize_endpoint(raw: &str) -> String {
     let trimmed = raw.trim();
     let Some(origin) = extract_origin(trimmed) else {
         return trimmed.to_owned();

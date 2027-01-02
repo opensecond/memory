@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::error::MemoryError;
 use crate::pipeline::context::ModuleMode;
-use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
+use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup, stdio_command_line};
 use crate::store::{MAX_LISTED_FACTS, MemoryEngine, now_unix_secs};
 use crate::transport::http::{HttpState, check_auth, unauthorized};
 use crate::transport::models_health::ConfiguredModelsSnapshot;
@@ -1117,7 +1117,10 @@ async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
         .filter(|h| !h.trim().is_empty())
         .unwrap_or("127.0.0.1:8742");
     let http_url = format!("http://{host}/mcp");
-    let opts = SetupOptions {
+    // With `ui` this address is gone as soon as somebody closes it, and every app connected to it
+    // would lose its memory. There, each app starts the program itself.
+    let own = state.connect.as_deref();
+    let opts = own.cloned().unwrap_or_else(|| SetupOptions {
         binary: "opensecond-memory".to_owned(),
         http_url: Some(http_url.clone()),
         http_auth: if state.auth_token.is_some() {
@@ -1126,14 +1129,14 @@ async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
             HttpAuth::Open
         },
         ..SetupOptions::default()
-    };
+    });
     let clients = [
-        ("t3code", "T3 Code", SetupClient::T3code),
         ("claude", "Claude Code", SetupClient::Claude),
         ("codex", "Codex", SetupClient::Codex),
         ("cursor", "Cursor", SetupClient::Cursor),
-        ("agy", "Antigravity", SetupClient::Agy),
         ("zed", "Zed", SetupClient::Zed),
+        ("t3code", "T3 Code", SetupClient::T3code),
+        ("agy", "Antigravity", SetupClient::Agy),
     ];
     let snippets: Vec<Value> = clients
         .into_iter()
@@ -1147,11 +1150,11 @@ async fn setup_handler(State(state): State<HttpState>, headers: HeaderMap) -> Re
             })
         })
         .collect();
-    (
-        StatusCode::OK,
-        axum::Json(json!({ "mcp_url": http_url, "clients": snippets })),
-    )
-        .into_response()
+    let mut body = json!({ "mcp_url": http_url, "clients": snippets });
+    if let Some(own) = own {
+        body["command"] = json!(stdio_command_line(own));
+    }
+    (StatusCode::OK, axum::Json(body)).into_response()
 }
 
 #[derive(Debug, Deserialize)]

@@ -8,7 +8,7 @@ import { Answers, sift, useRecall } from '../components/answers.js';
 import { clarity, Icon, IconButton, Keys, modKey, Moon, PHONE, SpaceTag, useMedia } from '../components/bits.js';
 import { MemoryRow } from '../components/card.js';
 import { MapCanvas } from '../components/map.js';
-import { ModelsHealthPanel } from '../components/models.js';
+import { ModelsOffer } from '../components/models.js';
 import { Shore } from '../components/pictures.js';
 import { Connect } from './room.js';
 
@@ -194,7 +194,9 @@ function Empty({ writable }) {
     <h1><span>${greeting()}.</span> I don’t know anything yet.</h1>
     <p>Tell me something, or connect an app and I will remember what matters while you work.</p>
     ${writable && html`<button type="button" class="btn" onClick=${() => store.compose()}><${Icon} name="plus" size=${17} /> Tell me something</button>`}
-    <${ModelsHealthPanel} title="Model health" />
+    <h2>Connect your apps</h2>
     <${Connect} plain />
+    <p class="then">Then open a new chat there and tell it something. It shows up here.</p>
+    <${ModelsOffer} />
   </main>`;
 }

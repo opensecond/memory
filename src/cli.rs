@@ -23,7 +23,7 @@ use crate::schema::default_db_path;
 use crate::setup::{HttpAuth, SetupClient, SetupOptions, render_setup};
 use crate::space::AccessPolicy;
 use crate::store::{MemoryEngine, now_unix_secs};
-use crate::transport::http::{HealthInfo, HttpSecurityConfig, serve_http_with_security};
+use crate::transport::http::{HealthInfo, HttpSecurityConfig, serve_http_with_security, serve_ui};
 use crate::transport::stdio::serve_stdio;
 use crate::types::{
     AuthorityTier, GraphLinkRequest, IngestRequest, LogLessonRequest, RecallRequest,
@@ -683,6 +683,34 @@ pub struct BackfillEmbeddingsArgs {
     pub json: bool,
 }
 
+/// What an app needs to open the same memory in the same way as this process.
+fn connect_options(cli: &Cli) -> SetupOptions {
+    SetupOptions {
+        binary: "opensecond-memory".to_owned(),
+        // Apps start the program in folders of their own, where a relative path leads elsewhere.
+        db: cli.db.as_ref().map(|p| {
+            std::path::absolute(p)
+                .unwrap_or_else(|_| p.clone())
+                .display()
+                .to_string()
+        }),
+        spaces: cli.spaces.clone(),
+        read_spaces: cli.read_spaces.clone(),
+        write_space: cli.write_space.clone(),
+        readonly: cli.readonly,
+        embed_url: cli.embed_url.clone(),
+        embed_model: Some(cli.embed_model.clone()),
+        rerank_url: cli.rerank_url.clone(),
+        rerank_model: cli.rerank_model.clone(),
+        memory_model_url: cli.memory_model_url.clone(),
+        memory_model: Some(cli.memory_model.clone()),
+        extract_url: cli.extract_url.clone(),
+        extract_model: Some(cli.extract_model.clone()),
+        pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
+        ..SetupOptions::default()
+    }
+}
+
 /// Executes the parsed CLI command.
 ///
 /// # Errors
@@ -690,29 +718,17 @@ pub struct BackfillEmbeddingsArgs {
 /// Returns [`MemoryError`] on policy violation, invalid inputs, storage failure, or transport error.
 #[allow(clippy::too_many_lines)]
 pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
+    let connect = connect_options(&cli);
     if let Commands::Setup(args) = cli.command {
         let out = render_setup(
             args.client,
             &SetupOptions {
                 binary: args.binary,
                 npx: args.npx,
-                db: cli.db.map(|p| p.display().to_string()),
-                spaces: cli.spaces,
-                read_spaces: cli.read_spaces,
-                write_space: cli.write_space,
-                readonly: cli.readonly,
-                embed_url: cli.embed_url,
-                embed_model: Some(cli.embed_model),
-                rerank_url: cli.rerank_url,
-                rerank_model: cli.rerank_model,
-                memory_model_url: cli.memory_model_url,
-                memory_model: Some(cli.memory_model),
-                extract_url: cli.extract_url,
-                extract_model: Some(cli.extract_model),
-                pipeline: cli.pipeline.map(|p| p.as_str().to_owned()),
                 http_url: args.http,
                 http_auth: HttpAuth::Bearer,
                 hooks: args.hooks,
+                ..connect
             },
         );
         println!("{}", out.snippet);
@@ -847,7 +863,12 @@ pub async fn run_cli(cli: Cli) -> Result<(), MemoryError> {
             if health.embeddings_enabled && !health.readonly {
                 spawn_background_embedding_backfill(Arc::clone(&shared));
             }
-            serve_http_with_security(args.listen, shared, args.token, health, security).await?;
+            let mut connect = connect;
+            if cli.spaces.is_empty() && cli.read_spaces.is_empty() && cli.write_space.is_none() {
+                // One shared memory for everything, the same line that the README gives.
+                connect.spaces = vec!["personal".to_owned()];
+            }
+            serve_ui(args.listen, shared, args.token, health, security, connect).await?;
         }
         Commands::BackfillEmbeddings(args) => {
             if !engine.is_memory_enabled()? {

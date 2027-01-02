@@ -390,8 +390,12 @@ if ($CheckUpdate) {
     return
 }
 
+$WasUpdate = $false
 if (-not $ModelsOnly) {
+    $VersionBefore = Get-InstalledVersion (Get-InstalledBinary)
     Install-OrUpdateBinary
+    $VersionNow = Get-InstalledVersion (Get-InstalledBinary)
+    $WasUpdate = (-not [string]::IsNullOrWhiteSpace($VersionBefore)) -and ($VersionBefore -ne $VersionNow)
 }
 
 $SelectedModels = Expand-ModelsList $Models
@@ -413,14 +417,22 @@ if ($SelectedModels.Count -gt 0) {
 
 Write-Host ""
 if ($SelectedModels.Count -eq 0) {
-    Write-Host "Next steps:"
-    Write-Host "  1. Download all required local models (~3.25 GiB total, verified SHA-256):"
-    Write-Host "     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$Repo/main/install.ps1))) -Models all"
-    Write-Host "  2. Open Memory Studio to check live model health & connect your AI apps:"
-    Write-Host "     opensecond-memory --pipeline sota --read-spaces '*' ui"
-    Write-Host "  3. Check for or fetch updates anytime:"
-    Write-Host "     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$Repo/main/install.ps1))) -CheckUpdate"
-    Write-Host "     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$Repo/main/install.ps1))) -Update"
+    if ($WasUpdate) {
+        Write-Host "Restart the AI apps that are open, so that they use the new version."
+    } else {
+        Write-Host "Next:"
+        Write-Host "  1. Connect the apps you use:"
+        Write-Host "     claude mcp add --scope user opensecond-memory -- opensecond-memory mcp --space personal"
+        Write-Host "     codex mcp add opensecond-memory -- opensecond-memory mcp --space personal"
+        Write-Host "     For Cursor, Zed and others: opensecond-memory setup cursor --space personal"
+        Write-Host "  2. Open a new chat there and tell it something."
+        Write-Host "  3. See what it remembers:"
+        Write-Host "     opensecond-memory ui"
+        Write-Host ""
+        Write-Host "Everything works as it is. Small AI models that also find things said in other words are"
+        Write-Host "optional (3.2 GiB, they run on this computer):"
+        Write-Host "     & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$Repo/main/install.ps1))) -Models all"
+    }
 } else {
     Write-Host "Models saved under $ModelsDir."
     Write-Host "Start llama-server for each model, then launch OpenSecond Memory Studio to inspect live health."

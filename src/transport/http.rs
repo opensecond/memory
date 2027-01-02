@@ -18,6 +18,8 @@ use tokio::sync::Mutex;
 
 use crate::error::MemoryError;
 use crate::mcp::{McpOutcome, McpServer};
+use crate::setup::SetupOptions;
+use crate::transport::models_health::sanitize_endpoint;
 
 const SESSION_HEADER: &str = "mcp-session-id";
 
@@ -109,6 +111,8 @@ pub(crate) struct HttpState {
     pub(crate) memory_enabled_cache: Arc<AtomicBool>,
     pub(crate) session_seq: Arc<AtomicU64>,
     pub(crate) security: Arc<HttpSecurityConfig>,
+    /// Set while the server only lasts as long as somebody has its UI open.
+    pub(crate) connect: Option<Arc<SetupOptions>>,
 }
 
 /// Builds the Axum router serving the standalone Web UI (`/` + `/api/*`), `/health`, and
@@ -129,6 +133,43 @@ pub fn build_router_with_security(
     health: HealthInfo,
     security: HttpSecurityConfig,
 ) -> Router {
+    build(server, auth_token, health, security, None)
+}
+
+/// Builds the Axum router for a server that only lasts as long as somebody has its UI open.
+///
+/// Its address ends with it, so the UI doesn't hand it out to other apps. `connect` says how they
+/// start the program themselves and open the same memory.
+pub fn build_ui_router(
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
+    security: HttpSecurityConfig,
+    connect: SetupOptions,
+) -> Router {
+    build(server, auth_token, health, security, Some(connect))
+}
+
+/// The UI shows these options, so a password or key inside a model's address stays out of them.
+fn without_credentials(mut connect: SetupOptions) -> SetupOptions {
+    for url in [
+        &mut connect.embed_url,
+        &mut connect.rerank_url,
+        &mut connect.memory_model_url,
+        &mut connect.extract_url,
+    ] {
+        *url = url.take().map(|raw| sanitize_endpoint(&raw));
+    }
+    connect
+}
+
+fn build(
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
+    security: HttpSecurityConfig,
+    connect: Option<SetupOptions>,
+) -> Router {
     let cleaned_token = auth_token
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
@@ -141,6 +182,7 @@ pub fn build_router_with_security(
         memory_enabled_cache,
         session_seq: Arc::new(AtomicU64::new(1)),
         security: Arc::new(security),
+        connect: connect.map(|own| Arc::new(without_credentials(own))),
     };
     Router::new()
         .route("/health", get(health_handler))
@@ -189,14 +231,42 @@ pub async fn serve_http_with_security(
     server: Arc<Mutex<McpServer>>,
     auth_token: Option<String>,
     health: HealthInfo,
+    security: HttpSecurityConfig,
+) -> Result<(), MemoryError> {
+    serve(addr, server, auth_token, health, security, None).await
+}
+
+/// Like [`serve_http_with_security`], for a server that only lasts as long as somebody has its UI
+/// open. `connect` is what the UI hands out to other apps, see [`build_ui_router`].
+///
+/// # Errors
+///
+/// Returns [`MemoryError::Io`] if binding or serving fails.
+pub async fn serve_ui(
+    addr: SocketAddr,
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
+    security: HttpSecurityConfig,
+    connect: SetupOptions,
+) -> Result<(), MemoryError> {
+    serve(addr, server, auth_token, health, security, Some(connect)).await
+}
+
+async fn serve(
+    addr: SocketAddr,
+    server: Arc<Mutex<McpServer>>,
+    auth_token: Option<String>,
+    health: HealthInfo,
     mut security: HttpSecurityConfig,
+    connect: Option<SetupOptions>,
 ) -> Result<(), MemoryError> {
     let ip_str = addr.ip().to_string();
     if !security.allow_hosts.iter().any(|h| h == &ip_str) {
         security.allow_hosts.push(ip_str);
     }
     let listener = TcpListener::bind(addr).await?;
-    let router = build_router_with_security(server, auth_token, health, security);
+    let router = build(server, auth_token, health, security, connect);
     tracing::info!("opensecond-memory Streamable HTTP listening on http://{addr}/mcp");
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())

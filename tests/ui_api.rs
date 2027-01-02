@@ -4,9 +4,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use opensecond_memory::mcp::McpServer;
+use opensecond_memory::setup::SetupOptions;
 use opensecond_memory::space::AccessPolicy;
 use opensecond_memory::store::MemoryEngine;
-use opensecond_memory::transport::http::{HealthInfo, build_router};
+use opensecond_memory::transport::http::{
+    HealthInfo, HttpSecurityConfig, build_router, build_ui_router,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -176,6 +179,74 @@ async fn the_page_and_its_files_come_out_of_the_binary() {
         let resp = studio.fetch(path).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_server_hands_out_its_address() {
+    let setup = Studio::open().await.get("setup").await;
+    assert_eq!(setup["command"], Value::Null);
+    let address = setup["mcp_url"].as_str().unwrap();
+    for client in setup["clients"].as_array().unwrap() {
+        assert!(client["snippet"].as_str().unwrap().contains(address));
+    }
+}
+
+/// `opensecond-memory ui` ends when its window does. An app that was given its address would lose
+/// the memory with it, so there every app gets a command of its own.
+#[tokio::test]
+async fn a_ui_somebody_opened_hands_out_commands_instead_of_its_address() {
+    let server = McpServer::new(
+        MemoryEngine::open_in_memory(AccessPolicy::unrestricted(false), None).unwrap(),
+    );
+    let health = HealthInfo::from_server(&server);
+    let router = build_ui_router(
+        Arc::new(Mutex::new(server)),
+        Some("secret-token".to_owned()),
+        health,
+        HttpSecurityConfig::default(),
+        SetupOptions {
+            db: Some("/data/team.db".to_owned()),
+            spaces: vec!["personal".to_owned()],
+            embed_url: Some("http://me:s3cret@127.0.0.1:8795/v1/embeddings?key=abc".to_owned()),
+            ..SetupOptions::default()
+        },
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let setup: Value = reqwest::Client::new()
+        .get(format!("{base}/api/setup"))
+        .bearer_auth("secret-token")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    task.abort();
+
+    // The password inside the model's address isn't shown either.
+    let command = "opensecond-memory mcp --db /data/team.db --space personal \
+                   --embed-url http://127.0.0.1:8795/v1/embeddings";
+    assert_eq!(setup["command"], command);
+    let clients = setup["clients"].as_array().unwrap();
+    assert_eq!(clients[0]["label"], "Claude Code");
+    assert_eq!(clients.len(), 6);
+    for client in clients {
+        let text = format!("{} {}", client["snippet"], client["hint"]);
+        assert!(text.contains("/data/team.db"), "{text}");
+        for never in [base.as_str(), "TOKEN", "s3cret", "abc"] {
+            assert!(!text.contains(never), "{never} in {text}");
+        }
+    }
+    assert!(
+        clients[0]["hint"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("--scope user opensecond-memory -- {command}"))
+    );
 }
 
 #[tokio::test]

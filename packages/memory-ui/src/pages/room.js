@@ -5,7 +5,7 @@ import { clock, dayHeading, fullDate, humanise, plainTitle } from '@opensecond/m
 import { useMemory, useMemoryStore } from '../context.js';
 import { html, useEffect, useMemo, useState } from '../vendor/preact-htm.js';
 import { Icon, SpaceTag } from '../components/bits.js';
-import { ModelsHealthPanel } from '../components/models.js';
+import { ModelsHealthPanel, noModelsYet } from '../components/models.js';
 
 const TABS = [
   { page: 'connect', icon: 'plug', label: 'Connect', title: 'Connect your apps' },
@@ -38,17 +38,18 @@ export function Connect({ plain = false }) {
   if (!setup) return null;
   const client = setup.clients[app];
   const [where, command] = client.hint.replace(/\.$/, '').split('. Or run: ');
+  const byHand = html`<div class="step-card"><p>${where.split(/(~?[/.][\w./-]+|"[^"]+")/).map((part, i) => (i % 2 ? html`<code>${part.replace(/"/g, '')}</code>` : part))}</p><${Code} text=${client.snippet.trim()} /></div>`;
   return html`<div class="connect">
     ${!plain && html`<p class="lead">Every app you connect shares this one memory. What one learns, the others know.</p>`}
-    ${!plain && modelsHealth && !modelsHealth.all_ready && html`<${ModelsHealthPanel} compact title="Required models" />`}
     <div class="apps" role="tablist" aria-label="App">${setup.clients.map((c, i) => html`
       <button type="button" role="tab" aria-selected=${i === app} onClick=${() => setApp(i)}>${c.label}</button>`)}</div>
     <div class="snippet" role="tabpanel" aria-label=${client.label}>
       ${command && html`<div class="step-card"><p>Run this in your terminal</p><${Code} text=${command} /></div>`}
-      <div class="step-card"><p>${command ? 'Or p' : 'P'}${where.replace(/^P/, '').split(/(~?[/.][\w./-]+|"[^"]+")/).map((part, i) => (i % 2 ? html`<code>${part.replace(/"/g, '')}</code>` : part))}</p><${Code} text=${client.snippet.trim()} /></div>
-      ${auth && html`<p class="fine">Set <code>OPENSECOND_MEMORY_TOKEN</code> to this memory’s token before you start the app.</p>`}
+      ${command ? html`<details class="by-hand" key=${client.id}><summary>Or add it by hand <${Icon} name="down" size=${15} /></summary>${byHand}</details>` : byHand}
+      ${auth && !setup.command && html`<p class="fine">Set <code>OPENSECOND_MEMORY_TOKEN</code> to this memory’s token before you start the app.</p>`}
     </div>
-    ${!plain && html`<div class="address"><span>Any other app that speaks MCP can use this address</span><${Code} text=${setup.mcp_url} /></div>`}
+    ${!plain && html`<div class="address"><span>${setup.command ? 'Any other app that speaks MCP can start this as a stdio server' : 'Any other app that speaks MCP can use this address'}</span><${Code} text=${setup.command ?? setup.mcp_url} /></div>`}
+    ${!plain && modelsHealth && !modelsHealth.all_ready && !noModelsYet(modelsHealth) && html`<${ModelsHealthPanel} compact title="Local models" />`}
   </div>`;
 }
 
@@ -60,7 +61,9 @@ function Code({ text }) {
     setDone(true);
     setTimeout(() => setDone(false), 1600);
   };
-  return html`<div class="code"><pre tabindex="0">${text}</pre>
+  // A long command wraps between its words, never inside "--space".
+  const lines = text.includes('\n') ? text : text.split(/( +)/).map((word) => (word.trim() ? html`<span>${word}</span>` : word));
+  return html`<div class="code"><pre tabindex="0">${lines}</pre>
     <button type="button" class="btn small" onClick=${take}><${Icon} name=${done ? 'check' : 'copy'} size=${15} />${done ? 'Copied' : 'Copy'}</button></div>`;
 }
 

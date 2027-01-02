@@ -165,22 +165,47 @@ pub fn build_mcp_args(opts: &SetupOptions) -> Vec<String> {
     args
 }
 
+/// The program and arguments an app starts for a stdio connection of its own.
+fn stdio_launch(opts: &SetupOptions) -> (&str, Vec<String>) {
+    let mcp_args = build_mcp_args(opts);
+    if opts.npx {
+        let mut npx_args = vec!["-y".to_owned(), "@opensecond/memory".to_owned()];
+        npx_args.extend(mcp_args);
+        return ("npx", npx_args);
+    }
+    let binary = opts.binary.trim();
+    let binary = if binary.is_empty() {
+        "opensecond-memory"
+    } else {
+        binary
+    };
+    (binary, mcp_args)
+}
+
+/// The stdio server as one line for a terminal, for apps without a snippet of their own.
+pub fn stdio_command_line(opts: &SetupOptions) -> String {
+    let (command, args) = stdio_launch(opts);
+    std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .map(shell_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Quotes what a shell would split or expand: a path with a space, or the `*` of `--read-spaces`.
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("\"{}\"", word.replace('"', "\\\""))
+    }
+}
+
 /// Generates a ready-to-paste MCP configuration snippet for `client`.
 #[allow(clippy::too_many_lines)]
 pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
-    let mcp_args = build_mcp_args(opts);
-    let (command, args) = if opts.npx {
-        let mut npx_args = vec!["-y".to_owned(), "@opensecond/memory".to_owned()];
-        npx_args.extend(mcp_args);
-        ("npx", npx_args)
-    } else {
-        let binary = if opts.binary.trim().is_empty() {
-            "opensecond-memory"
-        } else {
-            opts.binary.trim()
-        };
-        (binary, mcp_args)
-    };
+    let (command, args) = stdio_launch(opts);
     let http_url = opts
         .http_url
         .as_deref()
@@ -234,18 +259,25 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
             } else {
                 json!({ "mcpServers": { "opensecond-memory": entry } })
             };
-            let cli_hint = if let Some(url) = http_url {
-                format!("Or run: claude mcp add --transport http opensecond-memory {url}")
-            } else {
-                format!(
-                    "Or run: claude mcp add opensecond-memory -- {} {}",
-                    command,
-                    args.join(" ")
-                )
-            };
+            // Without `--scope user` Claude Code adds it to the folder the terminal is in, and
+            // every other project goes without.
+            let run = http_url.map_or_else(
+                || format!("opensecond-memory -- {}", stdio_command_line(opts)),
+                |url| {
+                    let token = match opts.http_auth {
+                        HttpAuth::Bearer => {
+                            " --header \"Authorization: Bearer $OPENSECOND_MEMORY_TOKEN\""
+                        }
+                        HttpAuth::Open => "",
+                    };
+                    format!("--transport http opensecond-memory {url}{token}")
+                },
+            );
             SetupOutput {
                 snippet: pretty_json(&doc),
-                hint: format!("Paste into .mcp.json or ~/.claude.json. {cli_hint}"),
+                hint: format!(
+                    "Paste into .mcp.json or ~/.claude.json. Or run: claude mcp add --scope user {run}"
+                ),
             }
         }
         SetupClient::Cursor => {
@@ -313,9 +345,21 @@ pub fn render_setup(client: SetupClient, opts: &SetupOptions) -> SetupOutput {
                     )
                 },
             );
+            let run = http_url.map_or_else(
+                || format!("-- {}", stdio_command_line(opts)),
+                |url| {
+                    let token = match opts.http_auth {
+                        HttpAuth::Bearer => " --bearer-token-env-var OPENSECOND_MEMORY_TOKEN",
+                        HttpAuth::Open => "",
+                    };
+                    format!("--url {url}{token}")
+                },
+            );
             SetupOutput {
                 snippet,
-                hint: "Paste into ~/.codex/config.toml.".to_owned(),
+                hint: format!(
+                    "Paste into ~/.codex/config.toml. Or run: codex mcp add opensecond-memory {run}"
+                ),
             }
         }
     }
@@ -429,11 +473,9 @@ mod tests {
         }
 
         let claude = render_setup(SetupClient::Claude, &opts);
-        assert!(
-            claude
-                .hint
-                .contains("claude mcp add opensecond-memory -- npx -y @opensecond/memory mcp")
-        );
+        assert!(claude.hint.contains(
+            "claude mcp add --scope user opensecond-memory -- npx -y @opensecond/memory mcp"
+        ));
 
         let zed = render_setup(SetupClient::Zed, &opts);
         let zed_parsed: Value = serde_json::from_str(&zed.snippet).unwrap();
@@ -446,6 +488,63 @@ mod tests {
         assert!(codex.snippet.contains(
             "args = [\"-y\", \"@opensecond/memory\", \"mcp\", \"--space\", \"personal\"]"
         ));
+    }
+
+    #[test]
+    fn terminal_lines_are_the_ones_from_the_readme() {
+        let opts = SetupOptions {
+            spaces: vec!["personal".to_owned()],
+            ..SetupOptions::default()
+        };
+        let readme = include_str!("../README.md");
+        for client in [SetupClient::Claude, SetupClient::Codex] {
+            let hint = render_setup(client, &opts).hint;
+            let (_, line) = hint.split_once(". Or run: ").unwrap();
+            assert!(
+                readme.contains(&format!("\n{line}\n")),
+                "the README has no {line}"
+            );
+        }
+        assert!(readme.contains(&format!("`{}`", stdio_command_line(&opts))));
+    }
+
+    #[test]
+    fn terminal_lines_survive_the_shell() {
+        let opts = SetupOptions {
+            db: Some("/home/me/my memories/memory.db".to_owned()),
+            read_spaces: vec!["*".to_owned()],
+            write_space: Some("personal".to_owned()),
+            ..SetupOptions::default()
+        };
+        assert_eq!(
+            stdio_command_line(&opts),
+            "opensecond-memory mcp --db \"/home/me/my memories/memory.db\" --read-spaces \"*\" \
+             --write-space personal"
+        );
+    }
+
+    #[test]
+    fn http_terminal_lines_bring_the_token_along() {
+        let line = |client, http_auth| {
+            let opts = SetupOptions {
+                http_url: Some("http://127.0.0.1:8742/mcp".to_owned()),
+                http_auth,
+                ..SetupOptions::default()
+            };
+            let hint = render_setup(client, &opts).hint;
+            hint.split_once(". Or run: ").unwrap().1.to_owned()
+        };
+        assert_eq!(
+            line(SetupClient::Claude, HttpAuth::Open),
+            "claude mcp add --scope user --transport http opensecond-memory http://127.0.0.1:8742/mcp"
+        );
+        assert_eq!(
+            line(SetupClient::Codex, HttpAuth::Open),
+            "codex mcp add opensecond-memory --url http://127.0.0.1:8742/mcp"
+        );
+        for client in [SetupClient::Claude, SetupClient::Codex] {
+            assert!(line(client, HttpAuth::Bearer).contains("OPENSECOND_MEMORY_TOKEN"));
+        }
     }
 
     #[test]

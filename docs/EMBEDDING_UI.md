@@ -123,7 +123,7 @@ export function WorkspaceMemoryTab({ token }: { token: string }) {
 | `<MemoryDigests />` | Consolidated L1/L2 memory digests |
 | `<MemoryRules />` | Standing and trial lessons |
 | `<MemoryEnginePanel />` | Plug-and-play pipeline stage controls (`On` / `Watch` / `Off`) |
-| `<MemoryModelsPanel />` | Live local model health checklist (`Embeddings`, `Reranker`, `Cognitive Memory 4B`) |
+| `<MemoryModelsPanel />` | Which of the three optional local models are running, and how to set them up |
 | `<MemoryConnectPanel />` | MCP setup snippets for coding agents |
 | `<MemoryHistoryPanel />` | Belief-revision audit timeline |
 | `<MemorySpaceSwitcher />` | Space scope selector |
