@@ -50,13 +50,13 @@ opensecond-revision = { git = "https://github.com/opensecond/cognition", rev = "
 opensecond-mnemonic = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
 opensecond-scope = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
 opensecond-route = { git = "https://github.com/opensecond/cognition", rev = "c4cdbdabec313b3df0ecef93b0841d9f1ee302fd" }
-opensecond-rebac = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-capability = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-vault = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-durable = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-model-gateway = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-runtime-identity = { git = "https://github.com/opensecond/runtime", rev = "1d11e1337280f759dc29e28ceaac74c60117f49f" }
-opensecond-connector-core = { git = "https://github.com/opensecond/connectors", rev = "7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08" }
+opensecond-rebac = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-capability = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-vault = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-durable = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-model-gateway = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-runtime-identity = { git = "https://github.com/opensecond/runtime", rev = "094441ce4a14285190e7de66c9a4036af25621a4" }
+opensecond-connector-core = { git = "https://github.com/opensecond/connectors", rev = "571fe0fc00798e786478ffb423c03ec88952566b" }
 opensecond-memory-sdk = { path = "crates/memory-sdk" }
 opensecond-memory-kernel = { path = "crates/memory-kernel" }
 opensecond-memory-security = { path = "crates/memory-security" }
