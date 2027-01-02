@@ -761,6 +761,15 @@ fn ensure_column(
     let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
     conn.execute(&alter, [])
         .map_err(|e| MemoryError::Storage(e.to_string()))?;
+    // Materialize non-null float defaults into existing rows so older SQLite PRAGMA quick_check
+    // never flags pre-upgrade rows after adding REAL NOT NULL DEFAULT columns.
+    if table == "facts" && column == "confidence" {
+        conn.execute(
+            "UPDATE facts SET confidence = COALESCE(confidence, 0.9)",
+            [],
+        )
+        .map_err(|e| MemoryError::Storage(e.to_string()))?;
+    }
     Ok(())
 }
 

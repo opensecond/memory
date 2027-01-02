@@ -231,31 +231,12 @@ impl HttpReranker {
             .collect();
 
         if has_raw_logits {
-            let max_ce = ce_probs.iter().flatten().copied().fold(0.0_f64, f64::max);
-            let min_ce = ce_probs.iter().flatten().copied().fold(1.0_f64, f64::min);
-            let spread = (max_ce - min_ce).clamp(0.0, 1.0);
-            let max_stage1 = hits[..window]
-                .iter()
-                .map(|h| h.score)
-                .fold(0.0_f64, f64::max)
-                .max(1e-6);
-            // Confidence-adaptive Stage-1 + Stage-2 fusion:
-            // - If the cross-encoder rejects EVERY candidate (max_ce < 0.08), preserve raw ce_prob
-            //   so post-rerank abstention gates fire cleanly on unanswerable queries.
-            // - On concise natural-language queries (<= 240 chars) with wide cross-encoder spread,
-            //   cross-encoder dominates (up to 0.86).
-            // - On long paragraph-length prompts (> 240 chars) or flat/uncertain logits, cap
-            //   ce_weight so 512-token cross-encoders preserve strong Stage-1 lexical+vector needles.
-            let max_ce_weight = if q_char_len > 240 { 0.35 } else { 0.86 };
-            let ce_weight = (0.30 + 1.05 * spread).clamp(0.30, max_ce_weight);
-            for (hit, maybe_ce) in hits[..window].iter_mut().zip(ce_probs) {
-                if let Some(ce) = maybe_ce {
-                    if max_ce < 0.08 {
-                        hit.score = ce;
-                    } else {
-                        let s1_norm = (hit.score / max_stage1).clamp(0.0, 1.0);
-                        hit.score = ce_weight * ce + (1.0 - ce_weight) * s1_norm;
-                    }
+            let stage1_scores: Vec<f64> = hits[..window].iter().map(|h| h.score).collect();
+            let (blended, _abstained) =
+                fuse_raw_logit_scores(q_char_len, &scores, &ce_probs, &stage1_scores);
+            for (hit, maybe_score) in hits[..window].iter_mut().zip(blended) {
+                if let Some(score) = maybe_score {
+                    hit.score = score;
                 }
             }
         } else {
@@ -384,10 +365,10 @@ impl HttpReranker {
             .iter()
             .flatten()
             .any(|&s| !(0.0..=1.0).contains(&s));
-        let ce_probs: Vec<f64> = raw_scores
-            .into_iter()
+        let ce_probs_opt: Vec<Option<f64>> = raw_scores
+            .iter()
             .map(|sc| {
-                sc.map_or(0.0, |rel| {
+                sc.map(|rel| {
                     if has_raw_logits {
                         1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())
                     } else {
@@ -396,27 +377,27 @@ impl HttpReranker {
                 })
             })
             .collect();
-
-        let max_ce = ce_probs.iter().copied().fold(0.0_f64, f64::max);
-        let min_ce = ce_probs.iter().copied().fold(1.0_f64, f64::min);
-        let spread = (max_ce - min_ce).clamp(0.0, 1.0);
-        let abstained = max_ce < 0.08;
-        let max_stage1 = candidates[..window]
+        let stage1_scores: Vec<f64> = candidates[..window].iter().map(|(_, _, s)| *s).collect();
+        let max_stage1 = stage1_scores
             .iter()
-            .map(|(_, _, s)| *s)
+            .copied()
             .fold(0.0_f64, f64::max)
             .max(1e-6);
+        let (blended_opt, abstained) = if has_raw_logits {
+            fuse_raw_logit_scores(q_char_len, &raw_scores, &ce_probs_opt, &stage1_scores)
+        } else {
+            let max_ce = ce_probs_opt
+                .iter()
+                .flatten()
+                .copied()
+                .fold(0.0_f64, f64::max);
+            (ce_probs_opt.clone(), max_ce < 0.08)
+        };
 
         let mut out: Vec<RerankedText> = Vec::with_capacity(candidates.len());
-        let max_ce_weight = if q_char_len > 240 { 0.35 } else { 0.86 };
-        let ce_weight = (0.30 + 1.05 * spread).clamp(0.30, max_ce_weight);
-        for (idx, ((_, _, s1), ce)) in candidates[..window].iter().zip(ce_probs).enumerate() {
-            let score = if !has_raw_logits || abstained {
-                ce
-            } else {
-                let s1_norm = (s1 / max_stage1).clamp(0.0, 1.0);
-                ce_weight * ce + (1.0 - ce_weight) * s1_norm
-            };
+        for (idx, (blended, ce_opt)) in blended_opt.into_iter().zip(ce_probs_opt).enumerate() {
+            let ce = ce_opt.unwrap_or(0.0);
+            let score = blended.unwrap_or(ce);
             out.push(RerankedText {
                 index: idx,
                 score,
@@ -437,5 +418,122 @@ impl HttpReranker {
             });
         }
         Ok((out, abstained))
+    }
+}
+
+/// Confidence-adaptive Stage-1 + Stage-2 fusion for raw cross-encoder logits.
+///
+/// - When every candidate falls below the calibrated abstention floor (`max_ce < 0.08`), returns
+///   raw calibrated probabilities and `abstained = true`.
+/// - When raw logits maintain a wide `>= 2.0` spread (including cross-lingual queries where raw
+///   logits sit negative), blends max-normalized probabilities with linear min-max logit scaling so
+///   cross-lingual vector-only hits are not overpowered by same-language lexical distractors.
+/// - On long paragraph-length prompts (`> 240` chars), caps `ce_weight` at `0.35` to preserve
+///   Stage-1 lexical+vector needles beyond 512-token cross-encoder windows.
+fn fuse_raw_logit_scores(
+    q_char_len: usize,
+    raw_scores: &[Option<f64>],
+    ce_probs: &[Option<f64>],
+    stage1_scores: &[f64],
+) -> (Vec<Option<f64>>, bool) {
+    let raw_max = raw_scores
+        .iter()
+        .flatten()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let raw_min = raw_scores
+        .iter()
+        .flatten()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let logit_spread = if raw_max.is_finite() && raw_min.is_finite() {
+        (raw_max - raw_min).max(0.0)
+    } else {
+        0.0
+    };
+    let max_ce = ce_probs.iter().flatten().copied().fold(0.0_f64, f64::max);
+    let min_ce = ce_probs.iter().flatten().copied().fold(1.0_f64, f64::min);
+    let spread = (max_ce - min_ce).clamp(0.0, 1.0);
+    let eff_spread = if logit_spread >= 2.0 {
+        (logit_spread / 6.0).clamp(spread, 1.0)
+    } else {
+        spread
+    };
+    let abstained = max_ce < 0.08;
+    let max_stage1 = stage1_scores
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(1e-6);
+    let max_ce_weight = if q_char_len > 240 {
+        0.35
+    } else if logit_spread >= 6.0 {
+        0.93
+    } else {
+        0.86
+    };
+    let ce_weight = (0.30 + 1.05 * eff_spread).clamp(0.30, max_ce_weight);
+
+    let out = raw_scores
+        .iter()
+        .zip(ce_probs)
+        .zip(stage1_scores)
+        .map(|((maybe_raw, maybe_ce), &s1)| {
+            maybe_ce.map(|ce| {
+                if abstained {
+                    ce
+                } else {
+                    let ce_norm = if logit_spread >= 2.0 && max_ce > 0.0 {
+                        let prob_norm = (ce / max_ce).clamp(0.0, 1.0);
+                        let logit_norm = maybe_raw.map_or(prob_norm, |r| {
+                            ((r - raw_min) / logit_spread).clamp(0.0, 1.0)
+                        });
+                        0.5 * prob_norm + 0.5 * logit_norm
+                    } else {
+                        ce
+                    };
+                    let s1_norm = (s1 / max_stage1).clamp(0.0, 1.0);
+                    ce_weight * ce_norm + (1.0 - ce_weight) * s1_norm
+                }
+            })
+        })
+        .collect();
+    (out, abstained)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to_probs(raw: &[Option<f64>]) -> Vec<Option<f64>> {
+        raw.iter()
+            .map(|sc| sc.map(|rel| 1.0 / (1.0 + (-f64::midpoint(rel, 3.5)).exp())))
+            .collect()
+    }
+
+    #[test]
+    fn cross_lingual_negative_logit_margin_outranks_same_language_distractor() {
+        let raw = vec![Some(0.25), Some(-7.8), Some(-7.1), Some(-11.0)];
+        let probs = to_probs(&raw);
+        let s1 = vec![1.0, 1.0, 0.45, 0.30];
+        let (scores, abstained) = fuse_raw_logit_scores(36, &raw, &probs, &s1);
+        assert!(!abstained);
+        let anchor = scores[0].expect("anchor");
+        let distractor = scores[1].expect("distractor");
+        let cross_lingual_gold = scores[2].expect("gold");
+        assert!(anchor > cross_lingual_gold);
+        assert!(
+            cross_lingual_gold > distractor,
+            "cross-lingual gold ({cross_lingual_gold:.4}) must outrank lexical distractor ({distractor:.4})"
+        );
+    }
+
+    #[test]
+    fn abstains_when_all_raw_logits_fall_below_floor() {
+        let raw = vec![Some(-9.8), Some(-10.5), Some(-11.2)];
+        let probs = to_probs(&raw);
+        let s1 = vec![1.0, 0.8, 0.6];
+        let (_scores, abstained) = fuse_raw_logit_scores(20, &raw, &probs, &s1);
+        assert!(abstained);
     }
 }
