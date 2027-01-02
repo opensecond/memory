@@ -1325,7 +1325,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "opensecond-capability"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "data-encoding",
  "serde",
@@ -1337,7 +1337,7 @@ dependencies = [
 [[package]]
 name = "opensecond-connector-core"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/connectors?rev=7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08#7efce1da3d4c7ec8b4ed754b5c1d61480ea6da08"
+source = "git+https://github.com/opensecond/connectors?rev=571fe0fc00798e786478ffb423c03ec88952566b#571fe0fc00798e786478ffb423c03ec88952566b"
 dependencies = [
  "serde",
  "serde_json",
@@ -1347,7 +1347,7 @@ dependencies = [
 [[package]]
 name = "opensecond-durable"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "data-encoding",
  "serde",
@@ -1762,7 +1762,7 @@ dependencies = [
 [[package]]
 name = "opensecond-model-gateway"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "data-encoding",
  "serde",
@@ -1776,7 +1776,7 @@ dependencies = [
 [[package]]
 name = "opensecond-rebac"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "data-encoding",
  "serde",
@@ -1806,7 +1806,7 @@ dependencies = [
 [[package]]
 name = "opensecond-runtime-identity"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -1831,7 +1831,7 @@ dependencies = [
 [[package]]
 name = "opensecond-vault"
 version = "0.1.0"
-source = "git+https://github.com/opensecond/runtime?rev=1d11e1337280f759dc29e28ceaac74c60117f49f#1d11e1337280f759dc29e28ceaac74c60117f49f"
+source = "git+https://github.com/opensecond/runtime?rev=094441ce4a14285190e7de66c9a4036af25621a4#094441ce4a14285190e7de66c9a4036af25621a4"
 dependencies = [
  "argon2",
  "chacha20poly1305",
