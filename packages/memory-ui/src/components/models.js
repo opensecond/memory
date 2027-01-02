@@ -1,4 +1,4 @@
-// Live health panel & header status pill for all required local models.
+// Local models: a quiet offer until somebody sets one up, then their live health and the pill in the header.
 
 import { useMemory, useMemoryStore } from '../context.js';
 import { html, useEffect, useState } from '../vendor/preact-htm.js';
@@ -14,6 +14,11 @@ const STATUS_META = {
 
 function statusOf(item) {
   return STATUS_META[item?.status] ?? STATUS_META.missing;
+}
+
+/** Nobody has set up a model yet. That's fine, words and links need none, so nothing may look broken. */
+export function noModelsYet(report) {
+  return Boolean(report) && (report.models ?? []).every((m) => !m.configured && !m.downloaded);
 }
 
 function CopyLine({ label, text }) {
@@ -35,14 +40,14 @@ function CopyLine({ label, text }) {
   </div>`;
 }
 
-/** Compact header indicator showing how many required models are currently healthy. */
+/** Compact header indicator showing how many local models are healthy. Only for people who use them. */
 export function ModelsPill({ onClick }) {
   const store = useMemoryStore();
   const { report, page } = useMemory((s) => ({
     report: s.modelsHealth,
     page: s.route.page,
   }));
-  if (!report) return null;
+  if (!report || noModelsYet(report)) return null;
   const ready = report.ready_count ?? 0;
   const total = report.required_count ?? 0;
   const hasBad = (report.models ?? []).some((m) => m.required && m.status === 'unreachable');
@@ -65,8 +70,25 @@ export function ModelsPill({ onClick }) {
   </a>`;
 }
 
-/** Full live health checklist for all models required by opensecond-memory. */
-export function ModelsHealthPanel({ compact = false, title = 'Required models' }) {
+/** For a first visit: one closed line that says what the models add and that nobody needs them. */
+export function ModelsOffer() {
+  const report = useMemory((s) => s.modelsHealth);
+  if (!report) return null;
+  if (!noModelsYet(report)) return html`<${ModelsHealthPanel} title="Local models" />`;
+  return html`<details class="models-offer">
+    <summary>
+      <span class="models-offer-text">
+        <b>Find things said in other words</b><span class="model-tag">Optional</span>
+        <small>With three small AI models that run on your own computer. Everything works without them.</small>
+      </span>
+      <${Icon} name="down" size=${18} />
+    </summary>
+    <${ModelsHealthPanel} compact bare title="Local models" />
+  </details>`;
+}
+
+/** Full live health checklist for the local models. */
+export function ModelsHealthPanel({ compact = false, bare = false, title = 'Local models' }) {
   const store = useMemoryStore();
   const report = useMemory((s) => s.modelsHealth);
   const [checking, setChecking] = useState(false);
@@ -112,33 +134,38 @@ export function ModelsHealthPanel({ compact = false, title = 'Required models' }
   const total = report.required_count ?? 0;
   const allReady = Boolean(report.all_ready);
   const hasBad = models.some((m) => m.required && m.status === 'unreachable');
+  const unused = noModelsYet(report);
   const summaryTone = allReady ? 'good' : hasBad ? 'bad' : 'warn';
 
   return html`<section class=${`models-panel ${compact ? 'is-compact' : ''}`} aria-label=${title}>
-    <div class="models-head">
+    ${!bare && html`<div class="models-head">
       <div class="models-head-info">
         <div class="models-title-row">
           <h2>${title}</h2>
-          <span class="models-badge" data-tone=${summaryTone}>
-            <span class="lamp" data-tone=${summaryTone}></span>
-            ${allReady ? `All ${ready}/${total} ready` : `${ready}/${total} ready`}
-          </span>
+          ${unused
+            ? html`<span class="models-badge">Optional</span>`
+            : html`<span class="models-badge" data-tone=${summaryTone}>
+              <span class="lamp" data-tone=${summaryTone}></span>
+              ${allReady ? `All ${ready}/${total} ready` : `${ready}/${total} ready`}
+            </span>`}
         </div>
         <p class="fine">
           ${allReady
-            ? 'Every local model is online and answering health probes.'
-            : 'Download and start all local models below for full semantic recall, reranking, and 4B cognitive memory.'}
+            ? 'All of them are running and answering.'
+            : unused
+              ? 'Everything works without them. With them, I also find what was said in other words or in another language.'
+              : 'Some of them aren’t running yet. Until they do, I find less of what was said in other words.'}
         </p>
       </div>
       <button type="button" class="btn line small" disabled=${checking} onClick=${refresh}>
         ${checking ? 'Checking…' : 'Check again'}
       </button>
-    </div>
+    </div>`}
 
     <ul class="models-grid">
       ${models.map((item) => {
         const meta = statusOf(item);
-        const showCommands = expanded.has(item.id) || (!compact && item.status !== 'ready');
+        const showCommands = expanded.has(item.id) !== (!compact && !unused && item.status !== 'ready');
         const activeName = item.configured_model || item.recommended_model;
         return html`<li class="model-card" key=${item.id} data-status=${item.status} data-tone=${meta.tone}>
           <div class="model-card-top">
@@ -160,7 +187,7 @@ export function ModelsHealthPanel({ compact = false, title = 'Required models' }
             ${item.endpoint && html`<code class="model-endpoint" title=${item.endpoint}>${item.endpoint}</code>`}
           </div>
 
-          <p class="model-detail">${item.detail}</p>
+          ${item.status !== 'missing' && html`<p class="model-detail">${item.detail}</p>`}
 
           <div class="model-actions">
             <a class="inline" href=${item.repo_url} target="_blank" rel="noopener noreferrer">Model card</a>
@@ -179,12 +206,12 @@ export function ModelsHealthPanel({ compact = false, title = 'Required models' }
     </ul>
 
     ${!allReady && report.install_all_command && html`<div class="models-footer">
-      <${CopyLine} label="Download all required models (verified SHA-256)" text=${report.install_all_command} />
-      ${report.update_command && html`<${CopyLine} label="Fetch binary & model updates anytime" text=${report.update_command} />`}
+      <${CopyLine} label="Download all of them (checked by SHA-256)" text=${report.install_all_command} />
+      ${report.update_command && html`<${CopyLine} label="Update the program and the models" text=${report.update_command} />`}
     </div>`}
 
     ${allReady && !compact && report.update_command && html`<details class="models-updates">
-      <summary>Fetch binary & model updates</summary>
+      <summary>Update the program and the models</summary>
       <${CopyLine} label="Check and apply updates" text=${report.update_command} />
     </details>`}
   </section>`;

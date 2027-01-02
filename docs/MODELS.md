@@ -42,7 +42,7 @@ You need `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp).
 llama-server -m ~/.opensecond-memory/models/embeddinggemma-300M-Q8_0.gguf \
   --embedding --pooling mean -c 8192 -b 2048 -ub 2048 --port 8795
 
-# 2. Reading again
+# 2. Second look
 llama-server -m ~/.opensecond-memory/models/bge-reranker-v2-m3-Q8_0.gguf \
   --alias bge-reranker-v2-m3 --reranking --pooling rank -c 8192 -b 4096 -ub 4096 --port 18996
 
@@ -77,4 +77,4 @@ opensecond-memory setup cursor --http http://127.0.0.1:8742/mcp
 
 </details>
 
-The Studio shows how many of the three are up (`3/3 models`), and for each one that isn't, how to fetch and start it. Scripts get the same report from `GET /api/models/health`.
+Once you have one of them, the Studio shows how many of the three are up (`3/3 models`), and for each one that isn't, how to fetch and start it. Scripts get the same report from `GET /api/models/health`.

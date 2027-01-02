@@ -41,6 +41,7 @@ MODELS_SPEC="${OPENSECOND_MEMORY_MODELS:-}"
 MODE_UPDATE="${OPENSECOND_MEMORY_UPDATE:-0}"
 MODE_CHECK_UPDATE="${OPENSECOND_MEMORY_CHECK_UPDATE:-0}"
 MODE_MODELS_ONLY=0
+WAS_UPDATE=0
 MODE_FORCE="${OPENSECOND_MEMORY_FORCE:-0}"
 
 # Verified public Hugging Face GGUF catalog (pinned SHA-256 LFS checksums)
@@ -528,6 +529,7 @@ install_or_update_binary() {
   mv -f "$tmp_bin" "${INSTALL_DIR}/${BIN_NAME}"
 
   if [ -n "$installed_ver" ]; then
+    WAS_UPDATE=1
     say "Updated ${BIN_NAME} ${installed_ver} -> ${tag} at ${INSTALL_DIR}/${BIN_NAME} (data preserved)."
   else
     say "Installed ${BIN_NAME} ${tag} to ${INSTALL_DIR}/${BIN_NAME}"
@@ -613,14 +615,22 @@ main() {
 
   say ""
   if [ -z "$selected_models" ]; then
-    say "Next steps:"
-    say "  1. Download all required local models (~3.25 GiB total, verified SHA-256):"
-    say "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --models all"
-    say "  2. Open Memory Studio to check live model health & connect your AI apps:"
-    say "     ${BIN_NAME} --pipeline sota --read-spaces '*' ui"
-    say "  3. Check for or fetch updates anytime:"
-    say "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --check-update"
-    say "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --update"
+    if [ "$WAS_UPDATE" = "1" ]; then
+      say "Restart the AI apps that are open, so that they use the new version."
+    else
+      say "Next:"
+      say "  1. Connect the apps you use:"
+      say "     claude mcp add --scope user ${BIN_NAME} -- ${BIN_NAME} mcp --space personal"
+      say "     codex mcp add ${BIN_NAME} -- ${BIN_NAME} mcp --space personal"
+      say "     For Cursor, Zed and others: ${BIN_NAME} setup cursor --space personal"
+      say "  2. Open a new chat there and tell it something."
+      say "  3. See what it remembers:"
+      say "     ${BIN_NAME} ui"
+      say ""
+      say "Everything works as it is. Small AI models that also find things said in other words are"
+      say "optional (3.2 GiB, they run on this computer):"
+      say "     curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --models all"
+    fi
   else
     say "Models saved under ${MODELS_DIR}."
     say "Start llama-server for each model, then launch OpenSecond Memory Studio to inspect live health:"
