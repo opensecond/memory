@@ -221,7 +221,8 @@ export interface MemoryClient {
   modelsHealth(opts?: { signal?: AbortSignal }): Promise<ModelsHealthReport>;
   rollups(space?: string, opts?: { signal?: AbortSignal }): Promise<Record<string, unknown>>;
   consolidate(payload: { space?: string; dry_run?: boolean }, opts?: { signal?: AbortSignal }): Promise<{ living_rollups: number }>;
-  setup(opts?: { signal?: AbortSignal }): Promise<{ mcp_url: string; clients: Array<{ id: string; label: string; hint: string; snippet: string }> }>;
+  /** `command` is there when the server only lasts as long as its UI is open: give it to apps instead of `mcp_url`. */
+  setup(opts?: { signal?: AbortSignal }): Promise<{ mcp_url: string; command?: string; clients: Array<{ id: string; label: string; hint: string; snippet: string }> }>;
   getSwitch(opts?: { signal?: AbortSignal }): Promise<{ enabled: boolean }>;
   setSwitch(enabled: boolean, opts?: { signal?: AbortSignal }): Promise<{ enabled: boolean }>;
 }

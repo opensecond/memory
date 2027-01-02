@@ -274,8 +274,8 @@ export function MemoryEnginePanel({ store, client, baseUrl, token, theme, classN
   </${MaybeProvider}>`;
 }
 
-/** Composable live Model Health checklist for all required local models. */
-export function MemoryModelsPanel({ store, client, baseUrl, token, theme, className, style, compact = false, title = 'Required models' }) {
+/** Composable live health checklist for the local models. */
+export function MemoryModelsPanel({ store, client, baseUrl, token, theme, className, style, compact = false, title = 'Local models' }) {
   return html`<${MaybeProvider} store=${store} client=${client} baseUrl=${baseUrl} token=${token} theme=${theme} className=${className} style=${style}>
     <div class="osm-widget-panel"><${ModelsHealthPanel} compact=${compact} title=${title} /></div>
   </${MaybeProvider}>`;

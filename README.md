@@ -43,7 +43,7 @@
 | **You wonder what it knows** | You dig through files | You open the UI and fix what's wrong |
 | **You want it off** | You look for a setting in every app | One switch, for all of them |
 
-## Install
+## <a name="quickstart"></a>Install
 
 It's free and takes a minute. No account, no API key. On macOS or Linux:
 
@@ -127,7 +127,7 @@ $install = [scriptblock]::Create((irm $installer))
 & $install -Update
 ```
 
-`--version 0.2.3` and `--install-dir /usr/local/bin` pin a release and choose a folder.
+`--version 0.2.4` and `--install-dir /usr/local/bin` pin a release and choose a folder.
 
 To remove it, take it out of your apps and delete the program:
 
@@ -142,7 +142,7 @@ rm -r ~/.opensecond-memory            # this deletes your memories too
 
 ## See it, fix it, switch it off
 
-Your AI saves what will still matter next time: decisions, preferences, facts and corrections. It doesn't save your whole chats. One command shows you everything it kept:
+<a name="teach-your-agent-when-to-use-it"></a>Your AI saves what will still matter next time: decisions, preferences, facts and corrections. It doesn't save your whole chats. One command shows you everything it kept:
 
 ```bash
 opensecond-memory ui
@@ -162,7 +162,7 @@ opensecond-memory ui
 
 - **Ask** it anything, and see which memory the answer came from.
 - **Correct** what's wrong, or make it forget. Old versions stay in the history.
-- **Switch it off** with one click, in every app at once (new in v0.2.3). Nothing is saved or looked up until you switch it on again, and your memories stay where they are. In a terminal: `opensecond-memory off`, then `on`. It doesn't touch the notes that some apps keep for themselves, like Claude Code.
+- **Switch it off** with one click, in every app at once. Nothing is saved or looked up until you switch it on again, and your memories stay where they are. In a terminal: `opensecond-memory off`, then `on`. It doesn't touch the notes that some apps keep for themselves, like Claude Code.
 - **Take it with you.** Your memories are one file, `~/.opensecond-memory/memory.db`. Copy it, back it up, or delete it.
 
 ## Why this one?
@@ -245,10 +245,10 @@ Do you have notes already? Bring them along with `opensecond-memory import ./not
 
 ## More
 
-- [**Find things said in other words**](docs/MODELS.md), or in another language. Optional, with small AI models that run on your own computer.
+- <a name="local-models"></a>[**Find things said in other words**](docs/MODELS.md), or in another language. Optional, with small AI models that run on your own computer.
 - [**Keep work and private life apart**](docs/REFERENCE.md), and every other command and setting.
 - [**How it works inside**](docs/HOW_IT_WORKS.md), and how to extend it.
-- [**Use the UI in your own app**](docs/EMBEDDING_UI.md), in React or plain HTML.
+- <a name="ui-kit"></a>[**Use the UI in your own app**](docs/EMBEDDING_UI.md), in React or plain HTML.
 - [**Run it for a whole company**](docs/ENTERPRISE.md), with many users and their own sign-in.
 
 ## Privacy

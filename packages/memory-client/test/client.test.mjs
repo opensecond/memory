@@ -54,9 +54,9 @@ function makeMockTransport(spaceName, facts) {
           install_all_command: 'install.sh --models all',
           update_command: 'install.sh --update --models all',
           models: [
-            { id: 'embeddings', label: 'Embeddings', required: true, status: 'ready' },
-            { id: 'reranker', label: 'Cross-Encoder Reranker', required: true, status: 'ready' },
-            { id: 'memory_model', label: 'Cognitive Memory 4B', required: true, status: 'ready' },
+            { id: 'embeddings', label: 'Meaning', required: true, status: 'ready' },
+            { id: 'reranker', label: 'Second look', required: true, status: 'ready' },
+            { id: 'memory_model', label: 'Our own 4B model', required: true, status: 'ready' },
           ],
         };
       }
